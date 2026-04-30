@@ -1,0 +1,129 @@
+"""Q-TAS（Q学习 + 紧凑状态表示）对比算法"""
+
+import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+import torch.optim as optim, time
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__))))))
+from config import (RL_GAMMA, RL_LR, RL_BATCH_SIZE, K_PATHS, PHI_FIXED, ACTION_DIM)
+from .base import BaseOnlineScheduler
+from .da_mppo import execute_schedule, compute_reward
+
+
+class QTASBaseline(BaseOnlineScheduler):
+    STATE_DIM    = 32
+    REPLAY_SIZE  = 2000
+    MIN_REPLAY   = 200
+    TARGET_UPDATE = 50
+
+    def __init__(self, seed=42):
+        super().__init__(name='Q-TAS', seed=seed)
+        self.K       = K_PATHS
+        self.epsilon = 1.0
+        self.eps_min = 0.05
+        self.eps_dec = 0.995
+        self.q_net   = self._net()
+        self.t_net   = self._net()
+        self.t_net.load_state_dict(self.q_net.state_dict())
+        self.opt     = optim.Adam(self.q_net.parameters(), lr=RL_LR)
+        self.replay  = []
+        self.steps   = 0
+
+    def _net(self):
+        return nn.Sequential(nn.Linear(self.STATE_DIM,128),nn.ReLU(),
+                             nn.Linear(128,128),nn.ReLU(),
+                             nn.Linear(128,ACTION_DIM))
+
+    def _state(self, flow_i, slot_matrix):
+        s = np.zeros(self.STATE_DIM, dtype=np.float32)
+        s[0] = flow_i.get('priority',1) / 7.0
+        s[1] = min(flow_i['size_bytes'] / 1500.0, 1.0)
+        dl   = flow_i.get('deadline_us') or 20000
+        s[2] = min(dl / 20000.0, 1.0)
+        for idx, (key, intervals) in enumerate(list(slot_matrix.occupancy.items())[:16]):
+            s[3+idx] = min(len(intervals) / 10.0, 1.0)
+        return s
+
+    def _ak(self, a): return int(a // PHI_FIXED), int(a % PHI_FIXED)
+
+    def train(self, n_epochs=500, steps_per_epoch=64, static_flows=None, dep_matrix=None, **kw):
+        from scheduling.online.slot_matrix import SlotMatrix
+        from data.data_generator import load_or_generate_flows
+        from network.topology import get_end_systems
+        from network.flow_model import generate_burst_tt_flow
+
+        print("[Q-TAS] 开始训练...")
+        if static_flows is None:
+            static_flows = load_or_generate_flows(self.G, n=100, seed=self.seed)
+        es = get_end_systems(self.G)
+        slot = SlotMatrix(); cnt = 10000
+
+        for epoch in range(n_epochs):
+            for _ in range(steps_per_epoch):
+                flow_i = generate_burst_tt_flow(cnt, es, self.rng); cnt += 1
+                s      = self._state(flow_i, slot)
+                cps    = self._get_candidate_paths(flow_i, self.K)
+                if self.rng.random() < self.epsilon:
+                    a = int(self.rng.integers(ACTION_DIM))
+                else:
+                    with torch.no_grad():
+                        a = self.q_net(torch.tensor(s, dtype=torch.float32
+                                                    ).unsqueeze(0)).argmax().item()
+                k, d = self._ak(a)
+                ok, e2e, _ = execute_schedule(flow_i, k, d, cps, slot, self.G)
+                r  = compute_reward(ok, e2e, flow_i.get('deadline_us'))
+                ns = self._state(flow_i, slot)
+                self.replay.append((s, a, r, ns, 0.0))
+                if len(self.replay) > self.REPLAY_SIZE:
+                    self.replay.pop(0)
+                if len(self.replay) >= self.MIN_REPLAY:
+                    self._update()
+                self.steps += 1
+                if self.steps % self.TARGET_UPDATE == 0:
+                    self.t_net.load_state_dict(self.q_net.state_dict())
+            self.epsilon = max(self.eps_min, self.epsilon * self.eps_dec)
+            if (epoch+1)%200==0:
+                print(f"  [Q-TAS] Epoch {epoch+1}/{n_epochs} | ε={self.epsilon:.3f}")
+        self.trained = True; print("[Q-TAS] 训练完成")
+
+    def _update(self):
+        idx   = self.rng.integers(0, len(self.replay),
+                                  size=min(RL_BATCH_SIZE, len(self.replay)))
+        batch = [self.replay[i] for i in idx]
+        s,a,r,ns,d = zip(*batch)
+        s_t  = torch.tensor(np.array(s),  dtype=torch.float32)
+        a_t  = torch.tensor(a, dtype=torch.long)
+        r_t  = torch.tensor(r, dtype=torch.float32)
+        ns_t = torch.tensor(np.array(ns), dtype=torch.float32)
+        d_t  = torch.tensor(d, dtype=torch.float32)
+        qc   = self.q_net(s_t).gather(1, a_t.unsqueeze(1)).squeeze(1)
+        with torch.no_grad():
+            qt = r_t + RL_GAMMA * self.t_net(ns_t).max(1)[0] * (1-d_t)
+        loss = F.mse_loss(qc, qt)
+        self.opt.zero_grad(); loss.backward(); self.opt.step()
+
+    def online_inference(self, target_flows, dep_matrix, flow_index,
+                         slot_matrix, scheduled_info, failed_edge=None):
+        self.q_net.eval()
+        if failed_edge:
+            from network.topology import mark_link_failed
+            mark_link_failed(self.G, *failed_edge)
+        sorted_flows = sorted(target_flows, key=lambda f: f.get('priority',0), reverse=True)
+        results = {}
+        with torch.no_grad():
+            for flow_i in sorted_flows:
+                s   = self._state(flow_i, slot_matrix)
+                cps = self._get_candidate_paths(flow_i, self.K)
+                t0  = time.time()
+                a   = self.q_net(torch.tensor(s, dtype=torch.float32
+                                              ).unsqueeze(0)).argmax().item()
+                inf = (time.time()-t0)*1e6
+                k, d = self._ak(a)
+                ok, e2e, recs = execute_schedule(flow_i, k, d, cps, slot_matrix, self.G)
+                if ok:
+                    scheduled_info[flow_i['flow_id']] = {
+                        'path': cps[k], 'start_us': float(d),
+                        'end_us': float(d)+e2e, 'records': recs}
+                results[flow_i['flow_id']] = {
+                    'success': ok, 'e2e_us': e2e if ok else None, 'inference_us': inf}
+        return results
