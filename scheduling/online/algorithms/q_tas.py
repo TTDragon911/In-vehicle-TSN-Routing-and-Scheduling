@@ -3,8 +3,14 @@
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
 import torch.optim as optim, time
 import sys, os
+try:
+    from tqdm import tqdm as _tqdm
+except ImportError:
+    def _tqdm(it, **kw): return it
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))))
+from utils.progress import get_tqdm
+_tqdm = get_tqdm()
 from config import (RL_GAMMA, RL_LR, RL_BATCH_SIZE, K_PATHS, PHI_FIXED, ACTION_DIM)
 from .base import BaseOnlineScheduler
 from .da_mppo import execute_schedule, compute_reward
@@ -58,7 +64,9 @@ class QTASBaseline(BaseOnlineScheduler):
         es = get_end_systems(self.G)
         slot = SlotMatrix(); cnt = 10000
 
-        for epoch in range(n_epochs):
+        pbar = _tqdm(range(n_epochs), desc='[Q-TAS]', unit='ep',
+                     dynamic_ncols=True, leave=True)
+        for epoch in pbar:
             for _ in range(steps_per_epoch):
                 flow_i = generate_burst_tt_flow(cnt, es, self.rng); cnt += 1
                 s      = self._state(flow_i, slot)
@@ -82,8 +90,7 @@ class QTASBaseline(BaseOnlineScheduler):
                 if self.steps % self.TARGET_UPDATE == 0:
                     self.t_net.load_state_dict(self.q_net.state_dict())
             self.epsilon = max(self.eps_min, self.epsilon * self.eps_dec)
-            if (epoch+1)%200==0:
-                print(f"  [Q-TAS] Epoch {epoch+1}/{n_epochs} | ε={self.epsilon:.3f}")
+            pbar.set_postfix({'ε': f'{self.epsilon:.3f}'})
         self.trained = True; print("[Q-TAS] 训练完成")
 
     def _update(self):

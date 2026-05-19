@@ -1,15 +1,22 @@
 """
-Chapter 3实验：基于RACFP的TT流离线GCL调度
+Chapter 3实验：RACFP链流顺序调度 vs 直接调度对比
 
-实验流程（对应论文第三章3.4节实验验证）：
-  1. 生成不同规模流集（50/100/150/200/250条）
-  2. 运行RACFP链流划分 + DEP矩阵生成
-  3. 用IPSO（提出算法）和PSO/GSKA/IGWO（对比算法）求解GCL优化问题
-  4. 评估：调度成功率、平均E2E时延、目标函数值、运行时间、收敛曲线
+算法分组：
+  RACFP+* (顺序调度): RACFP先划分链流优先级 → 各优化器逐链调度；运行时间含RACFP
+    RACFP+IPSO ← 论文提出算法
+    RACFP+PSO / RACFP+GSKA / RACFP+IGWO ← 融合对比（验证IPSO在RACFP框架下的优势）
+
+  直接基线 (无RACFP): 全量流一次性优化，满足约束即可
+    IPSO / PSO / GSKA / IGWO ← 验证RACFP的贡献
+    LB-KPR+GA ← 论文复现对比（不同路由策略+GA调度）
+
+指标：调度成功率、平均E2E时延、时延抖动、带宽利用率、截止时间违反率、目标函数值、运行时间
 
 运行方式：
   cd Code/Routing_Scheduling
   python experiments/ch3_offline_exp.py
+
+结果保存在 experiments/results/ch3/<YYYY_MM_DD_HH_MM>/
 """
 
 import sys, os
@@ -19,30 +26,79 @@ import pandas as pd
 import numpy as np
 import time
 import json
+import ast
+from datetime import datetime
+from pathlib import Path
 
-from network.topology import build_invehicle_topology, get_end_systems
+from network.topology import build_invehicle_topology
 from scheduling.offline.dep_matrix import generate_dep_matrix
 from scheduling.offline.racfp import RACFP
 from scheduling.offline.gcl_optimizer import (
     make_objective_function, generate_gcl,
-    calculate_success_rate, calculate_average_delay, compute_lcm
+    calculate_success_rate, calculate_average_delay, calculate_delay, compute_lcm
 )
-from scheduling.offline.algorithms import ALGORITHM_REGISTRY, PROPOSED_ALGORITHM
-from data.data_generator import generate_flowset_csv, generate_topology_csv
+from scheduling.offline.algorithms import ALGORITHM_REGISTRY
+from data.data_generator import generate_flowset_csv
 from utils.visualization import (plot_success_rate, plot_average_delay,
-                                  plot_runtime, plot_convergence, plot_objective)
-from config import (CH3_FLOW_SIZES, CH3_N_REPEAT, OFFLINE_BANDWIDTH_BPS,
-                    IPSO_PARAMS, PSO_PARAMS, GSKA_PARAMS, IGWO_PARAMS)
+                                  plot_runtime, plot_convergence,
+                                  plot_jitter, plot_bw_util, plot_deadline_viol)
+from config import (CH3_FLOW_SIZES, CH3_N_REPEAT, CH3_DIRECT_METHODS,
+                    CH3_RACFP_METHODS, CH3_PROPOSED,
+                    OFFLINE_BANDWIDTH_BPS)
 
-RESULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'results', 'ch3')
+_TIMESTAMP   = datetime.now().strftime('%Y_%m_%d_%H_%M')
+_BASE_DIR    = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'results', 'ch3')
+RESULTS_DIR  = os.path.join(_BASE_DIR, _TIMESTAMP)
 os.makedirs(RESULTS_DIR, exist_ok=True)
+INCREMENTAL_CSV = os.path.join(RESULTS_DIR, 'incremental_runs.csv')
+PROGRESS_LOG = os.path.join(RESULTS_DIR, 'progress.log')
 
-# ── 算法列表（顺序决定图例顺序）────────────────────────────────
-METHODS = list(ALGORITHM_REGISTRY.keys())   # ['IPSO', 'PSO', 'GSKA', 'IGWO']
+# RACFP+* 方法与其底层优化器的映射
+_RACFP_OPTIMIZER_MAP = {
+    'RACFP+IPSO': 'IPSO',
+    'RACFP+PSO':  'PSO',
+    'RACFP+GSKA': 'GSKA',
+    'RACFP+IGWO': 'IGWO',
+}
 
+# 实验中出现的全部方法名（保持固定顺序便于图表对比）
+ALL_METHODS = CH3_RACFP_METHODS + CH3_DIRECT_METHODS
+
+
+def _log_progress(message: str) -> None:
+    """把长时间实验的关键进度同步写入文件，避免控制台缓冲时看不到进展。"""
+    line = f"{datetime.now().isoformat(timespec='seconds')} {message}"
+    print(line, flush=True)
+    with open(PROGRESS_LOG, 'a', encoding='utf-8') as f:
+        f.write(line + '\n')
+
+
+def _append_incremental_result(n: int, seed: int, method: str, metrics: dict) -> None:
+    """
+    每个方法完成后立即落盘一行结果。
+    完整汇总仍由 save_and_plot() 负责；这里主要用于长跑实验的断点观察和后续整理。
+    """
+    row = {
+        'timestamp': datetime.now().isoformat(timespec='seconds'),
+        'n_flows': n,
+        'seed': seed,
+        'method': method,
+    }
+    for key, value in metrics.items():
+        if key == 'history':
+            continue
+        row[key] = value
+    pd.DataFrame([row]).to_csv(
+        INCREMENTAL_CSV,
+        mode='a',
+        header=not os.path.exists(INCREMENTAL_CSV),
+        index=False,
+    )
+
+
+# ── 数据加载 ─────────────────────────────────────────────────────
 
 def _load_flows(n: int, seed: int) -> tuple:
-    """加载或生成n条流的数据，返回(flows_df, relationship_matrix)"""
     data_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)),
                              'data', 'generated', f'{n}flows')
     csv_path = os.path.join(data_dir, '1_flowset.csv')
@@ -58,31 +114,219 @@ def _load_flows(n: int, seed: int) -> tuple:
     return flows_df, rel_mat
 
 
+# ── 辅助指标计算 ─────────────────────────────────────────────────
+
+def _calc_bw_util(gcl: list, flows_df: pd.DataFrame, lcm_ms: float) -> float:
+    """链路带宽利用率：各链路已占用时间窗口之和 / (超周期 × 链路数)"""
+    if not gcl or lcm_ms <= 0:
+        return 0.0
+    # 使用GCL条目的时间窗口宽度（end_time_ms - start_time_ms）而非size_bytes
+    total_trans_ms = sum(
+        e['end_time_ms'] - e['start_time_ms']
+        for e in gcl
+        if e.get('end_time_ms') is not None and e.get('start_time_ms') is not None
+    )
+    link_set = {(e.get('start_segment'), e.get('end_segment'))
+                for e in gcl if e.get('start_segment') is not None}
+    return min(total_trans_ms / (lcm_ms * max(len(link_set), 1)), 1.0)
+
+
+def _collect_metrics(gcl: list, sol: list, flows_df: pd.DataFrame,
+                     flow_index: dict, fitness: float, runtime: float,
+                     lcm_ms: float) -> dict:
+    """从GCL和solution中计算所有评估指标，返回统一格式的结果字典。"""
+    sr          = calculate_success_rate(gcl, len(flows_df))
+    avg_delay   = calculate_average_delay(sol, flows_df, flow_index, gcl,
+                                          OFFLINE_BANDWIDTH_BPS)
+    scheduled_ids = {e['flow_id'] for e in gcl}
+
+    # 时延抖动：已调度流端到端时延的标准差
+    delays_info = calculate_delay(sol, flows_df, flow_index, OFFLINE_BANDWIDTH_BPS)
+    delay_vals  = [d['total_delay_ms'] for d in delays_info
+                   if d['flow_id'] in scheduled_ids]
+    jitter_ms   = float(np.std(delay_vals)) if len(delay_vals) > 1 else 0.0
+
+    # 截止时间违反率：已调度但超时延deadline的流数 / 总流数
+    viol = sum(1 for d in delays_info
+               if d['flow_id'] in scheduled_ids
+               and d['total_delay_ms'] > d['deadline_ms'])
+    deadline_viol = viol / max(len(flows_df), 1)
+
+    return {
+        'success_rate':  sr,
+        'avg_delay_ms':  avg_delay,
+        'jitter_ms':     jitter_ms,
+        'bw_util':       _calc_bw_util(gcl, flows_df, lcm_ms),
+        'deadline_viol': deadline_viol,
+        'fitness':       fitness,
+        'runtime_s':     runtime,
+        'n_scheduled':   len(scheduled_ids),
+    }
+
+
+def export_ch4_initial_state(
+    flows_df: pd.DataFrame,
+    gcl: list,
+    rel_mat,
+    output_dir,
+    filename: str = "ch4_initial_state.json",
+) -> Path:
+    """
+    导出第四章需要继承的初始状态。
+
+    第三章调度成功的流形成 S0/L0；调度失败的流不丢弃，而是按导师确认口径
+    标记为降级 BE 流，供第四章在动态事件之外继续尝试增量接入。这里保存的是
+    结构化 JSON，第四章可以直接读取，无需重新猜测第三章的调度结果。
+    """
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    scheduled_flow_ids = sorted({int(e["flow_id"]) for e in gcl})
+    scheduled_set = set(scheduled_flow_ids)
+    degraded_ids = [
+        int(row["flow_id"])
+        for _, row in flows_df.iterrows()
+        if int(row["flow_id"]) not in scheduled_set
+    ]
+
+    flows = []
+    for _, row in flows_df.iterrows():
+        path = row.get("path", "[]")
+        if isinstance(path, str):
+            try:
+                path = ast.literal_eval(path)
+            except Exception:
+                path = []
+        flow_id = int(row["flow_id"])
+        flows.append(
+            {
+                "flow_id": flow_id,
+                "type": "BE",
+                "src": int(row["src"]),
+                "dst": int(row["dst"]),
+                "size_bytes": int(row["size"]),
+                "period_us": int(float(row["period"]) * 1000),
+                "deadline_us": None if flow_id in degraded_ids else int(float(row["deadline"]) * 1000),
+                "priority": int(row.get("priority", 1)),
+                "service_type": str(row.get("service_type", "be")),
+                "path": path,
+                "degraded_from_ch3_failure": flow_id in degraded_ids,
+            }
+        )
+
+    payload = {
+        "scheduled_flow_ids": scheduled_flow_ids,
+        "degraded_be_flow_ids": degraded_ids,
+        "flows": flows,
+        "dep_matrix": rel_mat.tolist() if hasattr(rel_mat, "tolist") else rel_mat,
+        "gcl": gcl,
+    }
+    out_path = out_dir / filename
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return out_path
+
+
+# ── RACFP顺序调度 ─────────────────────────────────────────────────
+
+def _run_racfp_sequential(
+    optimizer_name: str,
+    racfp_result: dict,
+    flows_df: pd.DataFrame,
+    flow_index: dict,
+    rel_mat: np.ndarray,
+    lcm_ms: float,
+    racfp_time_s: float,
+    Problem,
+    FloatVar,
+) -> tuple:
+    """
+    RACFP顺序调度核心函数。
+
+    RACFP已将流按优先级排列为 scheduling_order（链流组 + 孤立流）。
+    本函数按此顺序逐组运行 optimizer_name 对应的优化器，
+    每组调度时感知前序链已占用的链路时隙，避免跨链冲突。
+
+    Args:
+        optimizer_name: 'IPSO'/'PSO'/'GSKA'/'IGWO'，从ALGORITHM_REGISTRY取
+        racfp_result:   RACFP.run()的返回值，含scheduling_order
+        flow_index:     全局 {flow_id: 在flows_df中的行索引}，用于重建全局solution
+        racfp_time_s:   RACFP运行时间（已测量），计入总运行时间
+
+    Returns:
+        (global_gcl, fitness_history, total_runtime_s, global_sol)
+        global_sol: 与 flow_index 对齐的全局solution向量（每流的调度偏移ms）
+        total_runtime_s 包含 racfp_time_s
+    """
+    global_gcl:           list  = []
+    global_link_schedule: dict  = {}   # 累积各链已占用的时隙
+    fitness_history:      list  = []
+    opt_time = 0.0
+
+    # 全局solution向量（按原始flow_index顺序），用于事后计算delay/jitter等指标
+    global_sol = [0.0] * len(flows_df)
+
+    for chain in racfp_result['scheduling_order']:
+        # 提取本链的流子集
+        chain_df = flows_df[flows_df['flow_id'].isin(chain)].reset_index(drop=True)
+        if chain_df.empty:
+            continue
+
+        chain_flow_index = {int(row['flow_id']): idx
+                            for idx, row in chain_df.iterrows()}
+
+        # 构建本链目标函数；initial_link_schedule使优化器感知前序链占用
+        obj_fn = make_objective_function(
+            chain_df, rel_mat, chain_flow_index, lcm_ms,
+            OFFLINE_BANDWIDTH_BPS,
+            initial_link_schedule=global_link_schedule)
+
+        bounds  = [FloatVar(lb=0.0, ub=float(row['period']))
+                   for _, row in chain_df.iterrows()]
+        problem = Problem(obj_func=obj_fn, bounds=bounds, minmax='min')
+
+        scheduler = ALGORITHM_REGISTRY[optimizer_name]()
+        t0 = time.time()
+        sol, fitness, _ = scheduler.solve(problem)
+        opt_time += time.time() - t0
+        fitness_history.extend(scheduler.get_fitness_history())
+
+        # 将本链solution写回全局solution（按原始flow_index对齐）
+        for fid, local_idx in chain_flow_index.items():
+            global_idx = flow_index.get(fid)
+            if global_idx is not None:
+                global_sol[global_idx] = sol[local_idx]
+
+        # 生成本链GCL；用global_link_schedule做冲突检测（与objective一致）
+        chain_gcl, chain_link_sched = generate_gcl(
+            sol, chain_df, chain_flow_index,
+            OFFLINE_BANDWIDTH_BPS, lcm_ms,
+            initial_link_schedule=global_link_schedule)
+
+        global_gcl.extend(chain_gcl)
+        # 将本链占用合并到全局占用表，供下一链使用
+        for k, v in chain_link_sched.items():
+            global_link_schedule.setdefault(k, []).extend(v)
+
+    total_runtime = racfp_time_s + opt_time   # RACFP时间计入总时间
+    return global_gcl, fitness_history, total_runtime, global_sol
+
+
+# ── 单规模实验 ────────────────────────────────────────────────────
+
 def run_single_scale(n: int, seed: int = 42) -> dict:
-    """
-    单规模实验：对n条流运行所有算法，返回各算法指标。
-    """
+    _log_progress(f"[ScaleStart] N={n} seed={seed}")
     print(f"\n{'='*50}")
     print(f"流规模 N={n} (seed={seed})")
     print('='*50)
 
     flows_df, rel_mat = _load_flows(n, seed)
-
-    # RACFP划分
-    racfp = RACFP()
-    racfp_result = racfp.run(flows_df, rel_mat)
-    print(f"  RACFP: {racfp_result['n_chains']}个链流组, "
-          f"{racfp_result['n_unrelated']}条孤立流")
-
-    # 构建调度索引
-    flow_index = {row['flow_id']: idx for idx, row in flows_df.iterrows()}
-
-    # 计算超周期（LCM）
-    periods = [int(p) for p in flows_df['period'].unique()]
-    lcm_ms  = float(compute_lcm(periods))
+    flow_index = {int(row['flow_id']): idx for idx, row in flows_df.iterrows()}
+    periods    = [int(p) for p in flows_df['period'].unique()]
+    lcm_ms     = float(compute_lcm(periods))
+    _log_progress(f"[ScaleInfo] N={n} seed={seed} LCM={lcm_ms}ms")
     print(f"  超周期 LCM = {lcm_ms} ms")
 
-    # 构建mealpy变量空间（每条流的发送偏移∈[0, period]）
+    # 加载mealpy
     try:
         mealpy_path = os.path.normpath(os.path.join(
             os.path.dirname(__file__), '..', '..', 'run', 'mealpy-3.0.1'))
@@ -90,49 +334,113 @@ def run_single_scale(n: int, seed: int = 42) -> dict:
         from mealpy.utils.problem import Problem
         from mealpy.utils.space import FloatVar
     except ImportError:
-        print("[ERROR] 请确保mealpy库路径正确，参考config.py中的路径设置")
+        print("[ERROR] mealpy未找到，请检查路径: Code/run/mealpy-3.0.1/")
         return {}
 
-    obj_fn = make_objective_function(
-        flows_df, rel_mat, flow_index, lcm_ms, OFFLINE_BANDWIDTH_BPS)
+    # RACFP划分（测量运行时间，计入RACFP+*算法的总时间）
+    t_racfp = time.time()
+    racfp        = RACFP()
+    racfp_result = racfp.run(flows_df, rel_mat)
+    racfp_time_s = time.time() - t_racfp
+    _log_progress(
+        f"[RACFP] N={n} seed={seed} chains={racfp_result['n_chains']} "
+        f"unrelated={racfp_result['n_unrelated']} time_ms={racfp_time_s*1000:.1f}"
+    )
+    print(f"  RACFP: {racfp_result['n_chains']}个链流组, "
+          f"{racfp_result['n_unrelated']}条孤立流 "
+          f"(耗时={racfp_time_s*1000:.1f}ms)")
 
-    bounds = [FloatVar(lb=0.0, ub=float(row['period']))
-              for _, row in flows_df.iterrows()]
+    # 全局问题（直接基线使用）
+    obj_fn  = make_objective_function(flows_df, rel_mat, flow_index,
+                                      lcm_ms, OFFLINE_BANDWIDTH_BPS)
+    bounds  = [FloatVar(lb=0.0, ub=float(row['period']))
+               for _, row in flows_df.iterrows()]
     problem = Problem(obj_func=obj_fn, bounds=bounds, minmax='min')
 
-    results = {}
-    for method_name in METHODS:
-        print(f"\n  [{method_name}] 开始求解...")
-        scheduler = ALGORITHM_REGISTRY[method_name]()
+    G = build_invehicle_topology()   # LB-KPR+GA需要拓扑图
+
+    results: dict = {}
+
+    # ── 直接基线：无RACFP，全量流一次性优化 ──────────────────────
+    for method_name in CH3_DIRECT_METHODS:
+        _log_progress(f"[MethodStart] N={n} seed={seed} method={method_name}")
+        print(f"\n  [{method_name}] 直接调度...")
+
+        if method_name == 'LB-KPR+GA':
+            scheduler = ALGORITHM_REGISTRY[method_name](
+                flows_df=flows_df, G=G,
+                rel_mat=rel_mat, flow_index=flow_index, lcm_ms=lcm_ms)
+        else:
+            scheduler = ALGORITHM_REGISTRY[method_name]()
+
         sol, fitness, runtime = scheduler.solve(problem)
 
-        gcl, _ = generate_gcl(sol, flows_df, flow_index,
+        eff_df = getattr(scheduler, 'get_modified_flows_df', lambda: flows_df)()
+        gcl, _ = generate_gcl(sol, eff_df, flow_index,
                                OFFLINE_BANDWIDTH_BPS, lcm_ms)
-        sr      = calculate_success_rate(gcl, len(flows_df))
-        avg_del = calculate_average_delay(sol, flows_df, flow_index, gcl,
-                                          OFFLINE_BANDWIDTH_BPS)
-        history = scheduler.get_fitness_history()
 
-        print(f"    成功率={sr:.3f} | 平均时延={avg_del:.4f}ms | "
+        metrics = _collect_metrics(gcl, sol, eff_df, flow_index,
+                                   fitness, runtime, lcm_ms)
+        metrics['history'] = scheduler.get_fitness_history()
+        _append_incremental_result(n, seed, method_name, metrics)
+        _log_progress(
+            f"[MethodDone] N={n} seed={seed} method={method_name} "
+            f"success={metrics['success_rate']:.3f} delay_ms={metrics['avg_delay_ms']:.4f} "
+            f"fitness={fitness:.6f} runtime_s={runtime:.1f}"
+        )
+
+        print(f"    成功率={metrics['success_rate']:.3f} | "
+              f"时延={metrics['avg_delay_ms']:.4f}ms | "
               f"目标值={fitness:.6f} | 运行={runtime:.1f}s")
+        results[method_name] = metrics
 
-        results[method_name] = {
-            'success_rate': sr,
-            'avg_delay_ms': avg_del,
-            'fitness':      fitness,
-            'runtime_s':    runtime,
-            'history':      history,
-            'n_scheduled':  len({e['flow_id'] for e in gcl}),
-        }
+    # ── RACFP+优化器：顺序链流调度 ───────────────────────────────
+    for racfp_method, base_opt in _RACFP_OPTIMIZER_MAP.items():
+        _log_progress(f"[MethodStart] N={n} seed={seed} method={racfp_method}")
+        print(f"\n  [{racfp_method}] RACFP顺序调度...")
 
+        gcl, history, runtime, global_sol = _run_racfp_sequential(
+            base_opt, racfp_result, flows_df, flow_index, rel_mat, lcm_ms,
+            racfp_time_s, Problem, FloatVar)
+
+        # fitness近似：(1-SR)^0.5（与目标函数的failure_rate项含义一致）
+        sr_approx      = calculate_success_rate(gcl, len(flows_df))
+        fitness_approx = (1.0 - sr_approx) ** 0.5
+
+        # 使用真实的全局solution向量计算时延/抖动等指标（非dummy_sol=0填充）
+        metrics = _collect_metrics(gcl, global_sol, flows_df, flow_index,
+                                   fitness_approx, runtime, lcm_ms)
+        metrics['history'] = history
+
+        if racfp_method == CH3_PROPOSED:
+            init_path = export_ch4_initial_state(
+                flows_df,
+                gcl,
+                rel_mat,
+                os.path.join(RESULTS_DIR, "ch4_initial_states"),
+                filename=f"ch4_initial_state_{n}flows_seed{seed}.json",
+            )
+            metrics["ch4_initial_state"] = str(init_path)
+
+        print(f"    成功率={metrics['success_rate']:.3f} | "
+              f"时延={metrics['avg_delay_ms']:.4f}ms | "
+              f"运行={runtime:.1f}s (含RACFP {racfp_time_s*1000:.1f}ms)")
+        _append_incremental_result(n, seed, racfp_method, metrics)
+        _log_progress(
+            f"[MethodDone] N={n} seed={seed} method={racfp_method} "
+            f"success={metrics['success_rate']:.3f} delay_ms={metrics['avg_delay_ms']:.4f} "
+            f"runtime_s={runtime:.1f} racfp_ms={racfp_time_s*1000:.1f}"
+        )
+        results[racfp_method] = metrics
+
+    _log_progress(f"[ScaleDone] N={n} seed={seed}")
     return results
 
 
+# ── 全规模重复实验 ────────────────────────────────────────────────
+
 def run_all_scales(repeat: int = CH3_N_REPEAT) -> dict:
-    """
-    对所有流规模运行完整实验（含多次重复取均值）。
-    """
-    all_results = {n: {m: [] for m in METHODS} for n in CH3_FLOW_SIZES}
+    all_results = {n: {m: [] for m in ALL_METHODS} for n in CH3_FLOW_SIZES}
 
     for run in range(repeat):
         seed = 42 + run * 13
@@ -141,65 +449,113 @@ def run_all_scales(repeat: int = CH3_N_REPEAT) -> dict:
         print('#'*60)
         for n in CH3_FLOW_SIZES:
             scale_res = run_single_scale(n, seed=seed)
-            for m in METHODS:
+            for m in ALL_METHODS:
                 if m in scale_res:
                     all_results[n][m].append(scale_res[m])
 
     return all_results
 
 
-def save_and_plot(all_results: dict) -> None:
-    """保存实验结果CSV并生成对比图"""
-    print("\n\n保存实验结果...")
+# ── 保存与可视化 ──────────────────────────────────────────────────
 
-    for metric, col in [('success_rate', '成功率'), ('avg_delay_ms', '平均时延(ms)'),
-                         ('fitness', '目标函数值'), ('runtime_s', '运行时间(s)')]:
+def save_and_plot(all_results: dict) -> None:
+    print(f"\n\n保存实验结果 → {RESULTS_DIR}")
+
+    metrics_cols = [
+        ('success_rate',  '成功率'),
+        ('avg_delay_ms',  '平均时延(ms)'),
+        ('jitter_ms',     '时延抖动(ms)'),
+        ('bw_util',       '带宽利用率'),
+        ('deadline_viol', '截止时间违反率'),
+        ('fitness',       '目标函数值'),
+        ('runtime_s',     '运行时间(s)'),
+    ]
+    for metric, _ in metrics_cols:
         rows = []
         for n in CH3_FLOW_SIZES:
             row = {'n_flows': n}
-            for m in METHODS:
+            for m in ALL_METHODS:
                 vals = [r[metric] for r in all_results[n][m] if metric in r]
                 row[f'{m}_mean'] = round(np.mean(vals), 4) if vals else 0.0
                 row[f'{m}_std']  = round(np.std(vals),  4) if vals else 0.0
             rows.append(row)
-        df = pd.DataFrame(rows)
-        df.to_csv(os.path.join(RESULTS_DIR, f'{metric}.csv'), index=False)
-        print(f"  {metric}.csv 已保存")
+        pd.DataFrame(rows).to_csv(
+            os.path.join(RESULTS_DIR, f'{metric}.csv'), index=False)
 
-    # 收敛曲线（取150flows的最后一次运行）
+    # 逐run详细数据
+    detail_rows = []
+    for n in CH3_FLOW_SIZES:
+        for m in ALL_METHODS:
+            for run_i, r in enumerate(all_results[n][m]):
+                row = {'n_flows': n, 'method': m, 'run': run_i + 1}
+                row.update({k: v for k, v in r.items() if k != 'history'})
+                detail_rows.append(row)
+    pd.DataFrame(detail_rows).to_csv(
+        os.path.join(RESULTS_DIR, 'all_runs_detail.csv'), index=False)
+
+    # 收敛曲线（取150flows最后一次run，所有方法）
+    ref_n = min(150, max(CH3_FLOW_SIZES))
     conv_data = {}
-    for m in METHODS:
-        runs = all_results.get(150, {}).get(m, [])
+    for m in ALL_METHODS:
+        runs = all_results.get(ref_n, {}).get(m, [])
         if runs and runs[-1].get('history'):
             conv_data[m] = runs[-1]['history']
+    if conv_data:
+        max_ep = max(len(h) for h in conv_data.values())
+        conv_rows = [{'epoch': ep + 1,
+                      **{m: (h[ep] if ep < len(h) else None)
+                         for m, h in conv_data.items()}}
+                     for ep in range(max_ep)]
+        pd.DataFrame(conv_rows).to_csv(
+            os.path.join(RESULTS_DIR, f'convergence_{ref_n}flows.csv'), index=False)
 
-    # 调用可视化
+    # 配置快照
+    cfg_snap = {
+        'timestamp':      _TIMESTAMP,
+        'flow_sizes':     CH3_FLOW_SIZES,
+        'n_repeat':       CH3_N_REPEAT,
+        'direct_methods': CH3_DIRECT_METHODS,
+        'racfp_methods':  CH3_RACFP_METHODS,
+        'proposed':       CH3_PROPOSED,
+    }
+    with open(os.path.join(RESULTS_DIR, 'config_snapshot.json'), 'w',
+              encoding='utf-8') as f:
+        json.dump(cfg_snap, f, ensure_ascii=False, indent=2)
+
+    # 可视化（ALL_METHODS作为完整方法列表）
     try:
-        plot_success_rate(all_results, METHODS, CH3_FLOW_SIZES, RESULTS_DIR)
-        plot_average_delay(all_results, METHODS, CH3_FLOW_SIZES, RESULTS_DIR)
-        plot_runtime(all_results, METHODS, CH3_FLOW_SIZES, RESULTS_DIR)
+        plot_success_rate(all_results, ALL_METHODS, CH3_FLOW_SIZES, RESULTS_DIR)
+        plot_average_delay(all_results, ALL_METHODS, CH3_FLOW_SIZES, RESULTS_DIR)
+        plot_runtime(all_results, ALL_METHODS, CH3_FLOW_SIZES, RESULTS_DIR)
+        plot_jitter(all_results, ALL_METHODS, CH3_FLOW_SIZES, RESULTS_DIR)
+        plot_bw_util(all_results, ALL_METHODS, CH3_FLOW_SIZES, RESULTS_DIR)
+        plot_deadline_viol(all_results, ALL_METHODS, CH3_FLOW_SIZES, RESULTS_DIR)
         if conv_data:
             plot_convergence(conv_data, RESULTS_DIR)
-        print("  可视化图表已生成")
+        print(f"  图表已保存至 {RESULTS_DIR}")
     except Exception as e:
         print(f"  [WARNING] 可视化失败：{e}")
 
-    # 输出汇总表
-    print("\n" + "="*60)
-    print("实验结果汇总（N=150流）")
-    print("="*60)
-    print(f"{'算法':<10}{'成功率':>8}{'时延(ms)':>12}{'目标值':>12}{'时间(s)':>10}")
-    print("-"*46)
-    for m in METHODS:
-        runs = all_results.get(150, {}).get(m, [])
+    # 控制台汇总表
+    print("\n" + "="*78)
+    print(f"实验结果汇总（N={ref_n}流，时间戳={_TIMESTAMP}）")
+    print("="*78)
+    print(f"{'算法':<14}{'成功率':>8}{'时延(ms)':>12}{'抖动(ms)':>12}"
+          f"{'带宽利用':>10}{'目标值':>12}{'时间(s)':>10}")
+    print("-"*78)
+    for m in ALL_METHODS:
+        runs = all_results.get(ref_n, {}).get(m, [])
         if not runs:
             continue
-        sr  = np.mean([r['success_rate'] for r in runs])
-        dl  = np.mean([r['avg_delay_ms'] for r in runs])
-        fit = np.mean([r['fitness']      for r in runs])
-        rt  = np.mean([r['runtime_s']    for r in runs])
-        mark = " ◀ 提出" if m == PROPOSED_ALGORITHM else ""
-        print(f"{m:<10}{sr:>8.3f}{dl:>12.4f}{fit:>12.6f}{rt:>10.1f}{mark}")
+        sr  = np.mean([r['success_rate']  for r in runs])
+        dl  = np.mean([r['avg_delay_ms']  for r in runs])
+        jt  = np.mean([r['jitter_ms']     for r in runs])
+        bw  = np.mean([r['bw_util']       for r in runs])
+        fit = np.mean([r['fitness']        for r in runs])
+        rt  = np.mean([r['runtime_s']      for r in runs])
+        mark = " ◀ 提出" if m == CH3_PROPOSED else ""
+        print(f"{m:<14}{sr:>8.3f}{dl:>12.4f}{jt:>12.4f}"
+              f"{bw:>10.3f}{fit:>12.6f}{rt:>10.1f}{mark}")
 
 
 if __name__ == '__main__':

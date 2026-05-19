@@ -3,7 +3,7 @@
 
 功能：
   1. 基于固定拓扑生成真实感的静态流集（含最短路径）→ CSV文件
-  2. 为不同规模（50/100/150/200/250条流）生成实验数据集
+  2. 为不同规模（50/100/150/200/250/300条流）生成实验数据集
   3. 为在线调度实验生成带有依赖关系的初始静态流集
 
 生成的流参数符合：
@@ -14,9 +14,10 @@
 
 import os, sys, pandas as pd, numpy as np, networkx as nx
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from network.topology import build_invehicle_topology, get_end_systems, topology_summary
+from network.topology import build_invehicle_topology, get_end_systems, get_thesis_flow_nodes, topology_summary
 from network.flow_model import generate_random_flows, get_baseline_static_flows, TrafficClass
 from scheduling.offline.dep_matrix import generate_dep_matrix
+from thesis_profile import THESIS_PROFILE
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _GENERATED_DIR = os.path.join(_HERE, 'generated')
@@ -60,9 +61,15 @@ def generate_flowset_csv(
     os.makedirs(output_dir, exist_ok=True)
 
     G = build_invehicle_topology()
-    end_systems = get_end_systems(G)
+    flow_nodes = get_thesis_flow_nodes(G)
 
-    flows = generate_random_flows(n, end_systems, seed=seed)
+    flows = generate_random_flows(
+        n,
+        flow_nodes,
+        seed=seed,
+        profile=THESIS_PROFILE,
+        graph=G,
+    )
 
     if include_path:
         for flow in flows:
@@ -144,32 +151,40 @@ def load_or_generate_flows(G, n: int = 100, seed: int = 42) -> list:
                 path = []
             flows.append({
                 'flow_id':    int(row['flow_id']),
-                'type':       'TT',
+                'type':       str(row.get('traffic_kind', row.get('type', 'BE'))),
                 'src':        int(row['src']),
                 'dst':        int(row['dst']),
                 'size_bytes': int(row['size']),
                 'period_us':  int(float(row['period']) * 1000),
                 'deadline_us': int(float(row['deadline']) * 1000),
                 'priority':   int(row['priority']),
+                'service_type': str(row.get('service_type', 'be')),
                 'path':       path,
             })
         return flows
 
     # 临时生成
-    end_systems = get_end_systems(G)
-    rand_flows  = generate_random_flows(n, end_systems, seed=seed)
+    flow_nodes = get_thesis_flow_nodes(G)
+    rand_flows = generate_random_flows(
+        n,
+        flow_nodes,
+        seed=seed,
+        profile=THESIS_PROFILE,
+        graph=G,
+    )
     flows = []
     for f in rand_flows:
         path = _shortest_path_safe(G, f.src, f.dst)
         flows.append({
             'flow_id':    f.flow_id,
-            'type':       'TT',
+            'type':       f.traffic_kind,
             'src':        f.src,
             'dst':        f.dst,
             'size_bytes': f.size_bytes,
             'period_us':  int(f.period_ms * 1000),
             'deadline_us': int(f.deadline_ms * 1000),
             'priority':   f.priority,
+            'service_type': f.service_type,
             'path':       path,
         })
     return flows
@@ -181,7 +196,12 @@ def setup_all_datasets(sizes=None):
     包含：流集CSV、拓扑CSV、依赖矩阵CSV
     """
     if sizes is None:
-        sizes = [50, 100, 150, 200, 250]
+        try:
+            from config import CH3_FLOW_SIZES
+            sizes = CH3_FLOW_SIZES
+        except ImportError:
+            # 兜底规模必须和论文图3-7、图3-8一致；正常运行时优先读取 config.CH3_FLOW_SIZES。
+            sizes = [50, 100, 150, 200, 250, 300]
 
     # 拓扑CSV（所有规模共用同一拓扑）
     topo_dir = os.path.join(_GENERATED_DIR, 'topology')

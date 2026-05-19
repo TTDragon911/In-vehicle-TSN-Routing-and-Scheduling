@@ -1,116 +1,212 @@
 """
-全局配置参数
-车载TSN路由与调度系统
+全局配置参数 — 车载TSN路由与调度系统
 
 单位约定：
   离线调度 (Chapter 3): 毫秒 (ms)
   在线调度 (Chapter 4): 微秒 (μs)
+
+时延模型说明（论文第三章3.2节）：
+  论文仅计及传输时延（transmission delay）和时隙偏移时延（offset），
+  不计入排队时延（queuing）和传播时延（propagation）。
+  车内链路≤5m，传播时延<25ns，相比μs级传输时延可忽略。
+  若需做全仿真对比实验，将 PROC_DELAY_ENABLE / PROP_DELAY_ENABLE 设为 True。
 """
 
+# ── 时延模型开关 ──────────────────────────────────────────────────
+PROC_DELAY_ENABLE = False   # False=论文模式（仅传输+偏移时延）；True=含交换机处理延迟
+PROP_DELAY_ENABLE = False   # False=论文模式；True=含传播延迟（车内<25ns，通常忽略）
+
 # ── 网络物理参数 ─────────────────────────────────────────────────
-# 链路带宽（bps）
-BW_BACKBONE_BPS   = 1_000_000_000   # 骨干链路 1 Gbps（VCC-ZCU, ZCU-SW, SW-SW）
-BW_ACCESS_BPS     = 1_000_000_000   # 接入链路 1 Gbps（SW-设备）
+BW_BACKBONE_BPS = 1_000_000_000    # 骨干链路带宽：1 Gbps（符合IEEE 802.3bp车载以太网标准）
+BW_ACCESS_BPS   = 1_000_000_000    # 接入链路带宽：1 Gbps（SW→传感器/执行器）
 
-# 传播延迟（μs/m，铜缆光速约0.5c）
-PROP_DELAY_US_PER_M = 0.005         # 5ns/m ≈ 0.005μs/m
+PROP_DELAY_US_PER_M     = 0.005    # 传播延迟：0.005 μs/m（铜缆约0.5c ≈ 5ns/m）
+CABLE_LENGTH_BACKBONE_M = 5.0      # 骨干链路典型长度（m），车内节点间距约5m
+CABLE_LENGTH_ACCESS_M   = 1.0      # 接入链路典型长度（m），传感器到交换机约1m
 
-# 典型车内链路长度（m）
-CABLE_LENGTH_BACKBONE_M = 5.0       # 骨干链路约5m
-CABLE_LENGTH_ACCESS_M   = 1.0       # 接入链路约1m
-
-# 交换机转发处理延迟（μs）
-SW_PROC_DELAY_US = 2.0              # 典型车规级TSN交换机 ~2μs
+SW_PROC_DELAY_US = 0.0             # 交换机转发处理延迟（μs）；论文不计，设0；
 
 # 以太网帧开销（bytes）
-ETH_HEADER_BYTES = 14               # 目的MAC(6) + 源MAC(6) + 类型(2)
-VLAN_TAG_BYTES   = 4                # 802.1Q VLAN标签（含优先级位）
-ETH_FCS_BYTES    = 4                # 帧校验序列
-ETH_IFG_BYTES    = 12               # 帧间隙 96bit@1Gbps = 12B
+# 组成：目的MAC(6)+源MAC(6)+EtherType(2) = 14B；VLAN标签4B；FCS校验4B；帧间隙12B
+ETH_HEADER_BYTES   = 14
+VLAN_TAG_BYTES     = 4
+ETH_FCS_BYTES      = 4
+ETH_IFG_BYTES      = 12
 ETH_OVERHEAD_BYTES = ETH_HEADER_BYTES + VLAN_TAG_BYTES + ETH_FCS_BYTES + ETH_IFG_BYTES  # = 34B
 
-ETH_MIN_PAYLOAD  = 46               # 最小有效载荷（总最小64B）
-ETH_MAX_PAYLOAD  = 1500             # 最大有效载荷
+ETH_MIN_PAYLOAD = 46     # IEEE 802.3最小有效载荷（bytes）
+ETH_MAX_PAYLOAD = 1500   # 标准MTU（bytes）
 
 # ── TSN协议参数 ──────────────────────────────────────────────────
-N_QUEUES         = 8                # IEEE 802.1Q 优先级队列数（0-7）
-GCL_SLOT_US      = 1.0              # GCL时隙粒度（μs）
-GUARD_BAND_US    = 1.0              # 保护带宽（防止跨越时隙边界的帧）
+N_QUEUES      = 8      # IEEE 802.1Q规定8个优先级队列（PCP 0~7，7为最高）
+GCL_SLOT_US   = 1.0    # GCL时隙粒度（μs）；1μs对应1Gbps下约125字节粒度
+GUARD_BAND_US = 1.0    # 保护带（μs）；防止低优先级帧抢占TT时隙窗口边界
 
-# 超周期计算：流周期的最小公倍数（ms）
-# 典型周期集合：5, 10, 20, 100, 200 ms → LCM = 200 ms
+# 典型流周期集合（ms）；LCM=200ms即调度超周期
+# 对应：雷达5ms、摄像头10ms、速度传感器20ms、高度传感器100ms、控制指令200ms
 TYPICAL_PERIODS_MS = [5, 10, 20, 100, 200]
 
 # ── 离线调度参数（Chapter 3）────────────────────────────────────
-OFFLINE_BANDWIDTH_BPS = BW_BACKBONE_BPS
+OFFLINE_BANDWIDTH_BPS = BW_BACKBONE_BPS   # Ch3使用骨干链路带宽计算传输时延
 
-# RACFP链流划分
-RACFP_LAMBDA       = 0.5            # 协作流选择比例
-RACFP_W1           = 0.4            # 优先级权重
-RACFP_W2           = 0.4            # 帧大小权重
-RACFP_W3           = 0.2            # 截止时间权重
+# RACFP链流划分权重（论文式3-x）
+# W1+W2+W3 应归一化为1.0；优先级和帧大小各占40%，截止时间20%
+RACFP_LAMBDA = 0.5   # 链流合并阈值：相似度>0.5才合并为同一链流组
+RACFP_W1     = 0.4   # 优先级相似性权重（TT流优先级差异越小越倾向合并）
+RACFP_W2     = 0.4   # 帧大小相似性权重（传输时延接近的流合并后GCL冲突更少）
+RACFP_W3     = 0.2   # 截止时间相似性权重（截止时间差异影响调度紧迫度）
 
-# 协作约束同步时窗（ms）
-DELTA_COLLAB_MS    = 0.1            # 协作流到达时间差上限
+DELTA_COLLAB_MS = 0.1   # 协作流同步时窗（ms）；rel=2的流需在0.1ms内同时到达目的端
 
-# 目标函数权重
-OBJ_W_PENALTY      = 0.3
-OBJ_W_FAILURE      = 0.5
-OBJ_W_DELAY        = 0.2
+# 目标函数权重 F = W_P·5P + W_F·(1-SR)^0.5 + W_D·D_ratio
+# W_F最大（0.5）：优先提高调度成功率；W_P次之（0.3）：减少约束违反；W_D最小（0.2）：时延优化
+OBJ_W_PENALTY = 0.3   # 调度惩罚项权重（资源冲突+顺序约束+协作约束）
+OBJ_W_FAILURE = 0.5   # 调度失败率项权重；权重最大，确保算法首要目标是调度更多流
+OBJ_W_DELAY   = 0.2   # 端到端时延比项权重（成功流的delay/deadline均值）
 
-# 元启发式算法默认参数
-DEFAULT_EPOCH      = 30
-DEFAULT_POP_SIZE   = 100
+# 元启发式算法公共参数
+# 函数评估总次数 FEs = epoch × pop_size = 30×100 = 3000次（各算法统一预算，保证对比公平）
+DEFAULT_EPOCH    = 30    # 迭代轮次；30轮在150流规模下约需15-30s，平衡精度与运行时间
+DEFAULT_POP_SIZE = 100   # 种群大小；100个粒子/个体覆盖250维解空间的基本多样性
 
-PSO_PARAMS = {'epoch': DEFAULT_EPOCH, 'pop_size': DEFAULT_POP_SIZE,
-              'c1': 1.4, 'c2': 1.6, 'w': 0.6}
+# PSO标准参数（对比基线）
+# c1=认知加速度（个体经验），c2=社会加速度（群体经验）；c1+c2≈3.0是经验值
+# w=0.6固定惯性权重；相比IPSO的自适应w，平衡全局/局部探索能力较弱
+PSO_PARAMS = {
+    'epoch':    DEFAULT_EPOCH,
+    'pop_size': DEFAULT_POP_SIZE,
+    'c1': 1.4,   # 认知加速度：粒子向自身历史最优位置运动的步长系数
+    'c2': 1.6,   # 社会加速度：粒子向全局最优位置运动的步长系数
+    'w':  0.6,   # 惯性权重（固定）：控制粒子保留当前速度的比例
+}
 
-IPSO_PARAMS = {'epoch': DEFAULT_EPOCH, 'pop_size': DEFAULT_POP_SIZE,
-               'c1': 1.2, 'c2': 2.0, 'w_min': 0.2, 'w_max': 0.7, 'eta': 0.1}
+# IPSO改进参数（论文提出算法）
+# 改进1：w从w_max→w_min线性衰减，早期大w全局探索，后期小w局部精细搜索
+# 改进2：c1递减/c2递增，后期加强向全局最优收敛的倾向
+# 改进3：eta扰动因子，防止粒子陷入局部最优（早熟收敛）
+IPSO_PARAMS = {
+    'epoch':    DEFAULT_EPOCH,
+    'pop_size': DEFAULT_POP_SIZE,
+    'c1':    1.2,   # 初始认知加速度（低于PSO，为c2上升留空间）
+    'c2':    2.0,   # 初始社会加速度（高于PSO，加强群体信息利用）
+    'w_min': 0.2,   # 惯性权重下限（迭代末期精细搜索）
+    'w_max': 0.7,   # 惯性权重上限（迭代初期广域探索）
+    'eta':   0.1,   # 随机扰动强度；0=无扰动退化为标准PSO，0.1为经验最优值
+}
 
-GSKA_PARAMS = {'epoch': DEFAULT_EPOCH, 'pop_size': DEFAULT_POP_SIZE,
-               'pb': 0.4, 'kr': 0.6}
+# GSKA参数（Gaining-Sharing Knowledge Algorithm）
+# pb：知识分享概率，kr：学习比率；GSKA模拟人类知识获取与传播行为
+GSKA_PARAMS = {
+    'epoch':    DEFAULT_EPOCH,
+    'pop_size': DEFAULT_POP_SIZE,
+    'pb': 0.4,   # 初级知识分享概率（个体向优秀个体学习的概率）
+    'kr': 0.6,   # 知识比率（从种群中汇聚知识的比例）
+}
 
-IGWO_PARAMS = {'epoch': DEFAULT_EPOCH, 'pop_size': DEFAULT_POP_SIZE,
-               'a_min': 0.02, 'a_max': 2.2, 'tabu_size': 10}
+# IGWO参数（Improved Grey Wolf Optimizer）
+# a从a_max→a_min衰减，控制探索/开发平衡；tabu_size防止重复访问已搜索区域
+IGWO_PARAMS = {
+    'epoch':     DEFAULT_EPOCH,
+    'pop_size':  DEFAULT_POP_SIZE,
+    'a_min':    0.02,   # 控制参数a下限（接近0时完全开发局部区域）
+    'a_max':    2.2,    # 控制参数a上限（=2时全局随机探索，略大于标准GWO的2.0）
+    'tabu_size': 10,    # 禁忌列表长度（记录近期访问解，避免震荡）
+}
 
 # ── 在线调度参数（Chapter 4）────────────────────────────────────
-# RL超参数
-RL_GAMMA        = 0.99
-RL_LAMBDA_GAE   = 0.95
-RL_EPSILON      = 0.2               # PPO裁剪范围
-RL_BETA1        = 0.5               # 价值损失权重
-RL_BETA2        = 0.01              # 熵奖励权重
-RL_LR           = 3e-4
-RL_BATCH_SIZE   = 64
-RL_LAMBDA_DELAY = 0.3               # 时延惩罚系数
+# PPO核心超参数
+RL_GAMMA      = 0.99   # 折扣因子；接近1表示Agent重视长期奖励（适合序列调度任务）
+RL_LAMBDA_GAE = 0.95   # GAE优势估计衰减；λ=0.95在偏差与方差间取得平衡
+RL_EPSILON    = 0.2    # PPO裁剪范围；策略更新步长限制在[1-ε, 1+ε]内防止策略崩溃
+RL_BETA1      = 0.5    # 价值函数损失权重（Actor-Critic中Critic的相对重要性）
+RL_BETA2      = 0.01   # 熵奖励权重；鼓励策略保持探索多样性，防止过早收敛
+RL_LR         = 3e-4   # Adam优化器学习率；3e-4是PPO类算法的经验推荐值
+RL_BATCH_SIZE = 64     # 每次梯度更新的样本数
+RL_LAMBDA_DELAY = 0.3  # 奖励函数中时延惩罚项系数（奖励 = 成功奖励 - λ×归一化时延）
 
-K_PATHS         = 3                 # K最短路径候选数
-PHI_FIXED       = 100               # 时隙偏移候选数（统一维度）
-ACTION_DIM      = K_PATHS * PHI_FIXED  # = 300
+# 动作空间参数
+K_PATHS   = 3    # 候选路径数；3条能覆盖主路径+2条备选，再多收益递减且状态空间爆炸
+PHI_FIXED = 100  # 时隙偏移离散化数量；100个等分超周期，粒度=LCM/100=2ms（150flows典型）
+ACTION_DIM = K_PATHS * PHI_FIXED   # 动作空间总维度 = 3×100 = 300（路径选择×偏移选择）
 
-# 状态维度
-RES_DIM         = 200               # GCL资源位图维度
-TOPO_DIM        = 25                # 拓扑节点数（与实际拓扑一致）
-DEP_DIM         = 20                # 依赖特征维度
+# 状态空间维度（S = S_res ⊕ S_topo ⊕ S_dep，总维度=245）
+RES_DIM   = 200   # GCL资源位图维度：200个时隙，覆盖超周期内的资源占用情况
+TOPO_DIM  = 25    # 拓扑特征维度：25节点网络中每个节点的归一化活跃链路数（故障感知）
+DEP_DIM   = 20    # 依赖特征维度：前3位为顺序/逆序/协作依赖比例，其余备用扩展位
+EMBED_DIM = 64    # GAT-PPO图注意力网络的节点嵌入维度（仅GAT-PPO基线使用）
 
-EMBED_DIM       = 64                # 状态嵌入维度
+# 奖励常数
+R_SUCCESS = 1.0    # 调度成功基础奖励
+R_FAIL    = -1.0   # 调度失败惩罚
 
-# 奖励值
-R_SUCCESS       = 1.0
-R_FAIL          = -1.0
+DELTA_COLLAB_US = 100   # 在线协作流同步时窗（μs）；对应离线的0.1ms
 
-# 在线协作约束时窗（μs）
-DELTA_COLLAB_US = 100               # 协作流到达时间差上限
+# ── 实验规模配置 ─────────────────────────────────────────────────
+# 修改CH3_FLOW_SIZES后，data_generator.py的setup_all_datasets()和实验脚本会自动适配
+CH3_FLOW_SIZES = [50, 100, 150, 200, 250, 300]   # Ch3对比实验的流集规模梯度
+CH3_N_REPEAT   = 5                                # 重复次数；每次用不同seed生成dep_matrix
 
-# ── 实验配置 ─────────────────────────────────────────────────────
-# Chapter 3
-CH3_FLOW_SIZES      = [50, 100, 150, 200, 250]   # 实验流规模
-CH3_N_REPEAT        = 5                           # 独立重复次数
+# Ch3算法分组（用于实验脚本和可视化）
+# 直接基线：无RACFP预处理，对全量流一次性优化
+CH3_DIRECT_METHODS = ['IPSO', 'PSO', 'GSKA', 'IGWO', 'LB-KPR+GA']
+# RACFP融合：RACFP链流划分后逐组顺序优化（运行时间含RACFP）
+CH3_RACFP_METHODS  = ['RACFP+IPSO', 'RACFP+PSO', 'RACFP+GSKA', 'RACFP+IGWO']
+CH3_PROPOSED       = 'RACFP+IPSO'   # 论文提出算法，用于可视化标注
 
-# Chapter 4
-CH4_N_TRAIN_EPOCHS  = 2000
-CH4_STEPS_PER_EPOCH = 64
-CH4_N_STATIC_FLOWS  = 100
-CH4_N_TEST_EVENTS   = 200
-CH4_N_RUNS          = 5
+CH4_N_TRAIN_EPOCHS  = 2000   # RL训练轮次；2000轮在64步/轮下约12.8万次环境交互
+CH4_STEPS_PER_EPOCH = 64     # 每轮训练步数（环境交互次数）
+CH4_N_STATIC_FLOWS  = 100    # 背景静态流数量（初始化SlotMatrix的基础负载）
+CH4_N_TEST_EVENTS   = 200    # 每次测试的动态事件数（突发流+故障）
+CH4_N_RUNS          = 5      # 独立运行次数（用于统计均值和标准差）
+
+# ── 消融实验配置（Chapter 3：IPSO参数消融）──────────────────────
+# 用法示例：
+#   from config import ABLATION_CONFIGS, IPSO_PARAMS
+#   IPSO_PARAMS.update(ABLATION_CONFIGS['no_adaptive_w'])
+#   然后正常运行ch3_offline_exp.py
+ABLATION_CONFIGS = {
+    'baseline': {                              # 基准：完整IPSO，论文默认值
+        'epoch': 30, 'pop_size': 100,
+        'c1': 1.2, 'c2': 2.0, 'w_min': 0.2, 'w_max': 0.7, 'eta': 0.1,
+    },
+    'no_adaptive_w': {                         # 消融1：去掉自适应w，验证自适应惯性权重的贡献
+        'epoch': 30, 'pop_size': 100,
+        'c1': 1.2, 'c2': 2.0, 'w_min': 0.5, 'w_max': 0.5, 'eta': 0.1,  # w固定=0.5
+    },
+    'no_perturbation': {                       # 消融2：去掉扰动机制，验证eta的防早熟作用
+        'epoch': 30, 'pop_size': 100,
+        'c1': 1.2, 'c2': 2.0, 'w_min': 0.2, 'w_max': 0.7, 'eta': 0.0,  # eta=0无扰动
+    },
+    'standard_pso': {                          # 消融3：退化为标准PSO参数，验证整体改进
+        'epoch': 30, 'pop_size': 100,
+        'c1': 2.0, 'c2': 2.0, 'w_min': 0.6, 'w_max': 0.6, 'eta': 0.0,
+    },
+    'small_pop': {                             # 消融4：小种群（30个），验证种群大小影响
+        'epoch': 30, 'pop_size': 30,
+        'c1': 1.2, 'c2': 2.0, 'w_min': 0.2, 'w_max': 0.7, 'eta': 0.1,
+    },
+    'large_pop': {                             # 消融5：大种群多代（200个×50轮），验证计算预算影响
+        'epoch': 50, 'pop_size': 200,
+        'c1': 1.2, 'c2': 2.0, 'w_min': 0.2, 'w_max': 0.7, 'eta': 0.1,
+    },
+}
+
+# ── 消融实验配置（Chapter 4：DA-MPPO组件消融）────────────────────
+ABLATION_CONFIGS_CH4 = {
+    'baseline': {                              # 基准：完整DA-MPPO（所有组件开启）
+        'use_da_mask': True, 'use_dep_state': True,
+        'k_paths': 3, 'lr': 3e-4, 'gamma': 0.99,
+    },
+    'no_da_mask': {                            # 消融1：关闭DA-Mask，验证约束掩码的作用
+        'use_da_mask': False, 'use_dep_state': True,   # 无掩码时Agent可能选择不可行动作
+        'k_paths': 3, 'lr': 3e-4, 'gamma': 0.99,
+    },
+    'no_dep_state': {                          # 消融2：关闭依赖状态特征，验证S_dep的贡献
+        'use_da_mask': True, 'use_dep_state': False,   # 状态只含S_res+S_topo
+        'k_paths': 3, 'lr': 3e-4, 'gamma': 0.99,
+    },
+    'single_path': {                           # 消融3：K=1单路径，验证多路径候选的必要性
+        'use_da_mask': True, 'use_dep_state': True,
+        'k_paths': 1, 'lr': 3e-4, 'gamma': 0.99,      # 无路径选择自由度
+    },
+}

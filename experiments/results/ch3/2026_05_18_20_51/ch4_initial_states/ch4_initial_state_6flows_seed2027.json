@@ -1,0 +1,310 @@
+{
+  "scheduled_flow_ids": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "degraded_be_flow_ids": [],
+  "flows": [
+    {
+      "flow_id": 0,
+      "type": "BE",
+      "src": 4,
+      "dst": 5,
+      "size_bytes": 64,
+      "period_us": 5000,
+      "deadline_us": 25000,
+      "priority": 1,
+      "service_type": "control",
+      "path": [
+        4,
+        0,
+        5
+      ],
+      "degraded_from_ch3_failure": false
+    },
+    {
+      "flow_id": 1,
+      "type": "BE",
+      "src": 6,
+      "dst": 2,
+      "size_bytes": 1500,
+      "period_us": 10000,
+      "deadline_us": 50000,
+      "priority": 1,
+      "service_type": "camera",
+      "path": [
+        6,
+        0,
+        2
+      ],
+      "degraded_from_ch3_failure": false
+    },
+    {
+      "flow_id": 2,
+      "type": "BE",
+      "src": 2,
+      "dst": 0,
+      "size_bytes": 64,
+      "period_us": 5000,
+      "deadline_us": 25000,
+      "priority": 1,
+      "service_type": "control",
+      "path": [
+        2,
+        0
+      ],
+      "degraded_from_ch3_failure": false
+    },
+    {
+      "flow_id": 3,
+      "type": "BE",
+      "src": 22,
+      "dst": 18,
+      "size_bytes": 1500,
+      "period_us": 10000,
+      "deadline_us": 50000,
+      "priority": 1,
+      "service_type": "camera",
+      "path": [
+        22,
+        11,
+        12,
+        9,
+        18
+      ],
+      "degraded_from_ch3_failure": false
+    },
+    {
+      "flow_id": 4,
+      "type": "BE",
+      "src": 24,
+      "dst": 4,
+      "size_bytes": 1000,
+      "period_us": 10000,
+      "deadline_us": 50000,
+      "priority": 1,
+      "service_type": "camera",
+      "path": [
+        24,
+        12,
+        6,
+        0,
+        4
+      ],
+      "degraded_from_ch3_failure": false
+    },
+    {
+      "flow_id": 5,
+      "type": "BE",
+      "src": 5,
+      "dst": 6,
+      "size_bytes": 500,
+      "period_us": 5000,
+      "deadline_us": 25000,
+      "priority": 1,
+      "service_type": "radar",
+      "path": [
+        5,
+        0,
+        6
+      ],
+      "degraded_from_ch3_failure": false
+    }
+  ],
+  "dep_matrix": [
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  ],
+  "gcl": [
+    {
+      "flow_id": 1,
+      "start_segment": 6,
+      "end_segment": 0,
+      "start_time_ms": 0.7001971846556299,
+      "end_time_ms": 0.7124691846556298
+    },
+    {
+      "flow_id": 1,
+      "start_segment": 0,
+      "end_segment": 2,
+      "start_time_ms": 0.7124691846556298,
+      "end_time_ms": 0.7247411846556298
+    },
+    {
+      "flow_id": 3,
+      "start_segment": 22,
+      "end_segment": 11,
+      "start_time_ms": 1.7676252514937318,
+      "end_time_ms": 1.779897251493732
+    },
+    {
+      "flow_id": 3,
+      "start_segment": 11,
+      "end_segment": 12,
+      "start_time_ms": 1.779897251493732,
+      "end_time_ms": 1.792169251493732
+    },
+    {
+      "flow_id": 3,
+      "start_segment": 12,
+      "end_segment": 9,
+      "start_time_ms": 1.792169251493732,
+      "end_time_ms": 1.804441251493732
+    },
+    {
+      "flow_id": 3,
+      "start_segment": 9,
+      "end_segment": 18,
+      "start_time_ms": 1.804441251493732,
+      "end_time_ms": 1.816713251493732
+    },
+    {
+      "flow_id": 5,
+      "start_segment": 5,
+      "end_segment": 0,
+      "start_time_ms": 4.405327108469448,
+      "end_time_ms": 4.409599108469449
+    },
+    {
+      "flow_id": 5,
+      "start_segment": 0,
+      "end_segment": 6,
+      "start_time_ms": 4.409599108469449,
+      "end_time_ms": 4.413871108469449
+    },
+    {
+      "flow_id": 5,
+      "start_segment": 5,
+      "end_segment": 0,
+      "start_time_ms": 9.405327108469448,
+      "end_time_ms": 9.409599108469449
+    },
+    {
+      "flow_id": 5,
+      "start_segment": 0,
+      "end_segment": 6,
+      "start_time_ms": 9.409599108469449,
+      "end_time_ms": 9.413871108469449
+    },
+    {
+      "flow_id": 4,
+      "start_segment": 24,
+      "end_segment": 12,
+      "start_time_ms": 4.822612284207741,
+      "end_time_ms": 4.830884284207741
+    },
+    {
+      "flow_id": 4,
+      "start_segment": 12,
+      "end_segment": 6,
+      "start_time_ms": 4.830884284207741,
+      "end_time_ms": 4.839156284207741
+    },
+    {
+      "flow_id": 4,
+      "start_segment": 6,
+      "end_segment": 0,
+      "start_time_ms": 4.839156284207741,
+      "end_time_ms": 4.847428284207741
+    },
+    {
+      "flow_id": 4,
+      "start_segment": 0,
+      "end_segment": 4,
+      "start_time_ms": 4.847428284207741,
+      "end_time_ms": 4.855700284207741
+    },
+    {
+      "flow_id": 0,
+      "start_segment": 4,
+      "end_segment": 0,
+      "start_time_ms": 0.7308821647009524,
+      "end_time_ms": 0.7316661647009524
+    },
+    {
+      "flow_id": 0,
+      "start_segment": 0,
+      "end_segment": 5,
+      "start_time_ms": 0.7316661647009524,
+      "end_time_ms": 0.7324501647009524
+    },
+    {
+      "flow_id": 0,
+      "start_segment": 4,
+      "end_segment": 0,
+      "start_time_ms": 5.730882164700953,
+      "end_time_ms": 5.731666164700953
+    },
+    {
+      "flow_id": 0,
+      "start_segment": 0,
+      "end_segment": 5,
+      "start_time_ms": 5.731666164700953,
+      "end_time_ms": 5.732450164700953
+    },
+    {
+      "flow_id": 2,
+      "start_segment": 2,
+      "end_segment": 0,
+      "start_time_ms": 3.7796739023882484,
+      "end_time_ms": 3.7804579023882483
+    },
+    {
+      "flow_id": 2,
+      "start_segment": 2,
+      "end_segment": 0,
+      "start_time_ms": 8.779673902388248,
+      "end_time_ms": 8.780457902388248
+    }
+  ]
+}

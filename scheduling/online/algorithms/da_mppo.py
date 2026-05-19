@@ -24,8 +24,14 @@ import torch.nn.functional as F
 import torch.optim as optim
 import time
 import sys, os
+try:
+    from tqdm import tqdm as _tqdm
+except ImportError:
+    def _tqdm(it, **kw): return it      # tqdm不可用时静默降级
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))))
+from utils.progress import get_tqdm
+_tqdm = get_tqdm()
 
 from config import (RL_GAMMA, RL_LAMBDA_GAE, RL_EPSILON, RL_BETA1, RL_BETA2,
                     RL_LR, RL_BATCH_SIZE, RL_LAMBDA_DELAY,
@@ -146,7 +152,9 @@ class DAMPPO(BaseOnlineScheduler):
         end_systems = get_end_systems(self.G)
         dyn_counter = 10000
 
-        for epoch in range(n_epochs):
+        pbar = _tqdm(range(n_epochs), desc='[DA-MPPO]', unit='ep',
+                     dynamic_ncols=True, leave=True)
+        for epoch in pbar:
             buf_res, buf_topo, buf_dep = [], [], []
             buf_act, buf_lp, buf_val  = [], [], []
             buf_rew, buf_don, buf_msk = [], [], []
@@ -240,10 +248,10 @@ class DAMPPO(BaseOnlineScheduler):
                     self.optimizer.step()
 
             sr = epoch_ok / max(epoch_tot, 1)
-            reward_history.append(epoch_rew / max(epoch_tot, 1))
-            if (epoch + 1) % 200 == 0:
-                print(f"  Epoch {epoch+1}/{n_epochs} | SR={sr:.3f} "
-                      f"| AvgRew={reward_history[-1]:.4f}")
+            avg_rew = epoch_rew / max(epoch_tot, 1)
+            reward_history.append(avg_rew)
+            pbar.set_postfix({'SR': f'{sr:.3f}', 'Rew': f'{avg_rew:.4f}',
+                              'loss': f'{loss.item():.4f}' if buf_act else 'N/A'})
 
         self.trained = True
         print("[DA-MPPO] 训练完成")

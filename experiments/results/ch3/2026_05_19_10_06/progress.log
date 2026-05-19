@@ -1,0 +1,14 @@
+2026-05-19T10:06:29 [ScaleStart] N=50 seed=42
+2026-05-19T10:06:29 [ScaleInfo] N=50 seed=42 LCM=200.0ms
+2026-05-19T10:06:29 [RACFP] N=50 seed=42 chains=9 unrelated=14 time_ms=3.2
+2026-05-19T10:06:29 [MethodStart] N=50 seed=42 method=IPSO
+2026-05-19T10:07:31 [MethodDone] N=50 seed=42 method=IPSO success=1.000 delay_ms=0.0095 fitness=0.001093 runtime_s=62.3
+2026-05-19T10:07:31 [MethodStart] N=50 seed=42 method=PSO
+2026-05-19T10:08:43 [MethodDone] N=50 seed=42 method=PSO success=1.000 delay_ms=0.0094 fitness=0.004132 runtime_s=71.4
+2026-05-19T10:08:43 [MethodStart] N=50 seed=42 method=GSKA
+2026-05-19T10:09:52 [MethodDone] N=50 seed=42 method=GSKA success=1.000 delay_ms=0.0100 fitness=0.003672 runtime_s=69.5
+2026-05-19T10:09:52 [MethodStart] N=50 seed=42 method=IGWO
+2026-05-19T10:10:52 [MethodDone] N=50 seed=42 method=IGWO success=1.000 delay_ms=0.0094 fitness=0.000107 runtime_s=59.4
+2026-05-19T10:10:52 [MethodStart] N=50 seed=42 method=LB-KPR+GA
+2026-05-19T10:11:36 [MethodDone] N=50 seed=42 method=LB-KPR+GA success=1.000 delay_ms=0.0096 fitness=0.000800 runtime_s=43.7
+2026-05-19T10:11:36 [MethodStart] N=50 seed=42 method=RACFP+IPSO

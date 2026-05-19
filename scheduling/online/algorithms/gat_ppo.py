@@ -4,8 +4,14 @@ import numpy as np
 import torch, torch.nn as nn, torch.nn.functional as F
 import torch.optim as optim, time
 import sys, os
+try:
+    from tqdm import tqdm as _tqdm
+except ImportError:
+    def _tqdm(it, **kw): return it
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))))
+from utils.progress import get_tqdm
+_tqdm = get_tqdm()
 from config import (RL_GAMMA, RL_LAMBDA_GAE, RL_EPSILON, RL_BETA1, RL_BETA2,
                     RL_LR, RL_BATCH_SIZE, K_PATHS, PHI_FIXED, ACTION_DIM,
                     DEP_DIM, TOPO_DIM)
@@ -112,7 +118,9 @@ class GATPPOBaseline(BaseOnlineScheduler):
         es = get_end_systems(self.G)
         slot = SlotMatrix(); cnt = 10000
 
-        for epoch in range(n_epochs):
+        pbar = _tqdm(range(n_epochs), desc='[GAT-PPO]', unit='ep',
+                     dynamic_ncols=True, leave=True)
+        for epoch in pbar:
             buf = {'dv':[],'a':[],'lp':[],'v':[],'r':[],'d':[]}
             for _ in range(steps_per_epoch):
                 flow_i = generate_burst_tt_flow(cnt, es, self.rng); cnt += 1
@@ -150,7 +158,8 @@ class GATPPOBaseline(BaseOnlineScheduler):
                             torch.clamp(rat,1-RL_EPSILON,1+RL_EPSILON)*adt[b])).mean() \
                           + RL_BETA1*F.mse_loss(v2,rt[b]) - RL_BETA2*ent.mean()
                     self.opt.zero_grad(); loss.backward(); self.opt.step()
-            if (epoch+1)%200==0: print(f"  [GAT-PPO] Epoch {epoch+1}/{n_epochs}")
+            if buf['a']:
+                pbar.set_postfix({'loss': f'{loss.item():.4f}'})
         self.trained = True; print("[GAT-PPO] 训练完成")
 
     def online_inference(self, target_flows, dep_matrix, flow_index,

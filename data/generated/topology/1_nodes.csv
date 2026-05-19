@@ -1,0 +1,26 @@
+node,type,label
+0,Center Server,VCC
+1,Region Controller,ZCU_FR
+2,Region Controller,ZCU_MR
+3,Region Controller,ZCU_RR
+4,Region Controller,ZCU_FL
+5,Region Controller,ZCU_ML
+6,Region Controller,ZCU_RL
+7,Switch,SW_FR
+8,Switch,SW_MR
+9,Switch,SW_RR
+10,Switch,SW_FL
+11,Switch,SW_ML
+12,Switch,SW_RL
+13,EndSystem,前右摄像头
+14,EndSystem,前右毫米波
+15,EndSystem,速度传感器
+16,EndSystem,中右摄像头
+17,EndSystem,后右毫米波
+18,EndSystem,后右摄像头
+19,EndSystem,前左摄像头
+20,EndSystem,前左毫米波
+21,EndSystem,高度传感器
+22,EndSystem,中左摄像头
+23,EndSystem,制动执行器
+24,EndSystem,后左毫米波

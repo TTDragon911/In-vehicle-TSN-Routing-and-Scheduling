@@ -1,38 +1,32 @@
 """
-车载TSN流量模型
+车载 TSN 流量模型。
 
-交通类别（Traffic Class）定义参考论文表2-2和表2-3：
-  TC8: 安全关键控制  — 周期≤20ms, E2E≤1ms,  不允许丢失, 优先级=7
-  TC7: 安全关键感知  — 周期≤10ms, E2E≤1ms,  不允许丢失, 优先级=6
-  TC5: 网络管理     — 周期1~50ms,          允许丢失,   优先级=5
-  TC4: 事件触发消息  — 事件型,    E2E≤10ms, 允许丢失,   优先级=4
-  TC3: 一般控制     — 周期≤200ms, E2E≤50ms, 允许丢失,   优先级=3
-  TC2: 普通媒体     — 周期依传感器, E2E≤300ms,允许丢失,  优先级=2
-  TC1: 尽力而为     — 事件型,               允许丢失,   优先级=1
+这个文件只负责“流长什么样”和“如何按论文口径生成流”。路由路径由
+data_generator 根据 topology 计算，调度由 offline/online 模块处理。
 
-帧大小参考表4-2：
-  TT控制流: ≤64字节
-  TT媒体流: ≤1500字节
-  BE流:     ≤1500字节
+导师确认后的复现口径：
+- 第三章输入流统一按 BE 流处理，截止时间约束相对弱化。
+- 第四章优先处理动态事件；第三章调度失败的流可降级为 BE 后进入第四章。
+- VCC 可以作为源/目的节点。
+- 控制流只能由 ECU/ZCU 或 VCC 发出，目的节点只能是控制器。
 """
 
 import random
-import numpy as np
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import List, Optional
 
-# ── 交通类别枚举 ─────────────────────────────────────────────────
-class TrafficClass(IntEnum):
-    TC8 = 8   # 安全关键控制（制动/转向）
-    TC7 = 7   # 安全关键感知（雷达/摄像头）
-    TC5 = 5   # 网络管理
-    TC4 = 4   # 事件触发消息
-    TC3 = 3   # 一般控制
-    TC2 = 2   # 普通媒体
-    TC1 = 1   # 尽力而为BE
 
-# IEEE 802.1Q优先级映射（PCP位）
+class TrafficClass(IntEnum):
+    TC8 = 8
+    TC7 = 7
+    TC5 = 5
+    TC4 = 4
+    TC3 = 3
+    TC2 = 2
+    TC1 = 1
+
+
 TC_TO_PRIORITY = {
     TrafficClass.TC8: 7,
     TrafficClass.TC7: 6,
@@ -43,168 +37,136 @@ TC_TO_PRIORITY = {
     TrafficClass.TC1: 1,
 }
 
-# 各TC的典型参数范围（离线调度单位: ms; 在线调度需×1000转为μs）
-# 格式: (min_period_ms, max_period_ms, max_deadline_ms, size_bytes_options, loss_tolerant)
-TC_PROFILE = {
-    TrafficClass.TC8: (5,  20,  1,   [64],              False),
-    TrafficClass.TC7: (5,  10,  1,   [250, 500, 1000, 1500], False),
-    TrafficClass.TC5: (1,  50,  10,  [64, 128],          True),
-    TrafficClass.TC4: (20, 100, 10,  [64, 128],          True),
-    TrafficClass.TC3: (50, 200, 50,  [64, 128, 256],     True),
-    TrafficClass.TC2: (10, 40,  300, [512, 1000, 1500],  True),
-    TrafficClass.TC1: (100,500, None,[64, 128, 512, 1500], True),
-}
 
-# 典型周期值（ms），为使超周期可控，应取倍数关系
-CANONICAL_PERIODS_MS = {
-    TrafficClass.TC8: [5, 10, 20],
-    TrafficClass.TC7: [5, 10],
-    TrafficClass.TC5: [20, 50, 100],
-    TrafficClass.TC4: [20, 50, 100],
-    TrafficClass.TC3: [100, 200],
-    TrafficClass.TC2: [20, 40],    # 25fps/50fps采样率
-    TrafficClass.TC1: [200, 500],
+# 参数范围按论文表 4-2 和车载业务语义整理。第三章虽然按 BE 处理，但仍保留
+# 业务类型差异，使帧长、周期、路径压力接近论文场景。
+SERVICE_PROFILES = {
+    "control": {
+        "tc": TrafficClass.TC1,
+        "sizes": [64],
+        "periods_ms": [5, 10, 20],
+        "deadline_factor": 5.0,
+        "priority": 1,
+    },
+    "camera": {
+        "tc": TrafficClass.TC1,
+        "sizes": [500, 1000, 1500],
+        "periods_ms": [5, 10],
+        "deadline_factor": 5.0,
+        "priority": 1,
+    },
+    "radar": {
+        "tc": TrafficClass.TC1,
+        "sizes": [250, 500],
+        "periods_ms": [5, 10],
+        "deadline_factor": 5.0,
+        "priority": 1,
+    },
+    "sensor": {
+        "tc": TrafficClass.TC1,
+        "sizes": [64, 128],
+        "periods_ms": [5, 10, 20],
+        "deadline_factor": 5.0,
+        "priority": 1,
+    },
+    "be": {
+        "tc": TrafficClass.TC1,
+        "sizes": [64, 128, 256, 512, 1000, 1500],
+        "periods_ms": [20, 50, 100, 200],
+        "deadline_factor": 5.0,
+        "priority": 1,
+    },
 }
 
 
 @dataclass
 class Flow:
-    """
-    TSN流描述符
+    """一条端到端数据流，离线实验用 ms，在线实验用 us。"""
 
-    离线调度字段（Chapter 3，单位ms）：
-      period_ms, deadline_ms
-
-    在线调度字段（Chapter 4，单位μs）：
-      period_us, deadline_us
-
-    两种场景共用 flow_id, src, dst, size_bytes, priority, tc
-    """
-    flow_id:    int
-    src:        int             # 源端系统节点ID
-    dst:        int             # 目的端系统节点ID
-    size_bytes: int             # 有效载荷大小（不含以太网头）
-    tc:         TrafficClass    # 交通类别
-    priority:   int             # IEEE 802.1Q PCP优先级（0-7）
-
-    # 离线调度（ms）
-    period_ms:   Optional[float] = None
+    flow_id: int
+    src: int
+    dst: int
+    size_bytes: int
+    tc: TrafficClass
+    priority: int
+    service_type: str = "be"
+    traffic_kind: str = "BE"
+    period_ms: Optional[float] = None
     deadline_ms: Optional[float] = None
-
-    # 在线调度（μs）
-    period_us:   Optional[int]   = None
-    deadline_us: Optional[int]   = None
-
-    # 路由路径（有序节点列表）
+    period_us: Optional[int] = None
+    deadline_us: Optional[int] = None
     path: List[int] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
-            'flow_id':    self.flow_id,
-            'src':        self.src,
-            'dst':        self.dst,
-            'size':       self.size_bytes,
-            'period':     self.period_ms,
-            'deadline':   self.deadline_ms,
-            'priority':   self.priority,
-            'path':       str(self.path) if self.path else '[]',
-            'tc':         self.tc.value,
+            "flow_id": self.flow_id,
+            "src": self.src,
+            "dst": self.dst,
+            "size": self.size_bytes,
+            "period": self.period_ms,
+            "deadline": self.deadline_ms,
+            "priority": self.priority,
+            "path": str(self.path) if self.path else "[]",
+            "tc": self.tc.value,
+            "service_type": self.service_type,
+            "traffic_kind": self.traffic_kind,
         }
 
     @classmethod
-    def from_dict(cls, d: dict) -> 'Flow':
+    def from_dict(cls, d: dict) -> "Flow":
         import ast
-        tc_val = d.get('tc', TrafficClass.TC7.value)
+
+        tc_val = d.get("tc", TrafficClass.TC1.value)
         try:
             tc = TrafficClass(int(tc_val))
         except ValueError:
-            tc = TrafficClass.TC7
+            tc = TrafficClass.TC1
+
         path = []
-        if d.get('path') and str(d['path']) not in ('[]', 'nan', ''):
+        if d.get("path") and str(d["path"]) not in ("[]", "nan", ""):
             try:
-                path = ast.literal_eval(str(d['path']))
+                path = ast.literal_eval(str(d["path"]))
             except Exception:
                 path = []
+
+        period = d.get("period")
+        deadline = d.get("deadline")
         return cls(
-            flow_id=int(d['flow_id']),
-            src=int(d['src']),
-            dst=int(d['dst']),
-            size_bytes=int(d['size']),
+            flow_id=int(d["flow_id"]),
+            src=int(d["src"]),
+            dst=int(d["dst"]),
+            size_bytes=int(d["size"]),
             tc=tc,
-            priority=int(d.get('priority', 6)),
-            period_ms=float(d['period']) if d.get('period') else None,
-            deadline_ms=float(d['deadline']) if d.get('deadline') else None,
-            period_us=int(float(d['period']) * 1000) if d.get('period') else None,
-            deadline_us=int(float(d['deadline']) * 1000) if d.get('deadline') else None,
+            priority=int(d.get("priority", 1)),
+            service_type=str(d.get("service_type", "be")),
+            traffic_kind=str(d.get("traffic_kind", d.get("type", "BE"))),
+            period_ms=float(period) if period not in (None, "") else None,
+            deadline_ms=float(deadline) if deadline not in (None, "") else None,
+            period_us=int(float(period) * 1000) if period not in (None, "") else None,
+            deadline_us=int(float(deadline) * 1000) if deadline not in (None, "") else None,
             path=path,
         )
 
 
-# ── 固定拓扑下的基准静态流集 ─────────────────────────────────────
-def get_baseline_static_flows() -> List[Flow]:
-    """
-    返回基于论文图4所描述车载网络拓扑的基准静态流集。
-    所有流均为端系统向VCC上报数据，或VCC向执行器下发命令。
-    周期设计为5ms倍数，确保超周期=200ms。
-    """
-    from network.topology import (
-        VCC,
-        Camera_FR, Radar_FR, Sensor_Speed,
-        Camera_MR, Radar_RR, Camera_RR,
-        Camera_FL, Radar_FL, Sensor_Alt,
-        Camera_ML, Actuator_Brake, Radar_RL,
-    )
-    flows = []
-    fid = 0
+def _weighted_choice(rng: random.Random, weights: dict) -> str:
+    labels = list(weights.keys())
+    values = [float(weights[k]) for k in labels]
+    return rng.choices(labels, weights=values, k=1)[0]
 
-    # 摄像头流 → VCC (TC7, 1500B, 10ms, 1ms deadline)
-    for cam in [Camera_FR, Camera_MR, Camera_RR, Camera_FL, Camera_ML]:
-        flows.append(Flow(
-            flow_id=fid, src=cam, dst=VCC,
-            size_bytes=1500, tc=TrafficClass.TC7, priority=6,
-            period_ms=10.0, deadline_ms=1.0,
-            period_us=10000, deadline_us=1000,
-        ))
-        fid += 1
 
-    # 毫米波雷达 → VCC (TC7, 250B, 10ms, 1ms)
-    for radar in [Radar_FR, Radar_RR, Radar_FL, Radar_RL]:
-        flows.append(Flow(
-            flow_id=fid, src=radar, dst=VCC,
-            size_bytes=250, tc=TrafficClass.TC7, priority=6,
-            period_ms=10.0, deadline_ms=1.0,
-            period_us=10000, deadline_us=1000,
-        ))
-        fid += 1
+def _pick_src_dst(service_type: str, all_nodes: List[int], rng: random.Random, graph=None):
+    if service_type == "control" and graph is not None:
+        from network.topology import get_control_destinations, get_control_sources
 
-    # 速度传感器 → VCC (TC8, 64B, 5ms, 1ms)
-    flows.append(Flow(
-        flow_id=fid, src=Sensor_Speed, dst=VCC,
-        size_bytes=64, tc=TrafficClass.TC8, priority=7,
-        period_ms=5.0, deadline_ms=1.0,
-        period_us=5000, deadline_us=1000,
-    ))
-    fid += 1
+        src_pool = get_control_sources(graph)
+        dst_pool = get_control_destinations(graph)
+        src = rng.choice(src_pool)
+        dst_choices = [node for node in dst_pool if node != src]
+        dst = rng.choice(dst_choices or dst_pool)
+        return int(src), int(dst)
 
-    # 高度/悬架传感器 → VCC (TC8, 64B, 5ms, 1ms)
-    flows.append(Flow(
-        flow_id=fid, src=Sensor_Alt, dst=VCC,
-        size_bytes=64, tc=TrafficClass.TC8, priority=7,
-        period_ms=5.0, deadline_ms=1.0,
-        period_us=5000, deadline_us=1000,
-    ))
-    fid += 1
-
-    # VCC → 制动执行器 (TC8, 64B, 5ms, 1ms) — 控制下行
-    flows.append(Flow(
-        flow_id=fid, src=VCC, dst=Actuator_Brake,
-        size_bytes=64, tc=TrafficClass.TC8, priority=7,
-        period_ms=5.0, deadline_ms=1.0,
-        period_us=5000, deadline_us=1000,
-    ))
-    fid += 1
-
-    return flows
+    src, dst = rng.sample(all_nodes, 2)
+    return int(src), int(dst)
 
 
 def generate_random_flows(
@@ -212,102 +174,122 @@ def generate_random_flows(
     end_systems: List[int],
     tc_weights: Optional[dict] = None,
     seed: Optional[int] = None,
+    profile: Optional[dict] = None,
+    graph=None,
 ) -> List[Flow]:
     """
-    随机生成N条流（用于Chapter 3可扩展性实验）。
+    按论文复现实验口径生成第三章静态流集合。
 
-    Args:
-        n: 流数量
-        end_systems: 可用终端节点列表
-        tc_weights: {TrafficClass: 概率权重}，默认TC7/TC8为主
-        seed: 随机种子
-
-    Returns:
-        Flow列表（无路径，由路由模块填充）
+    参数名 end_systems 为了兼容旧调用保留；在 thesis profile 下它实际代表
+    “允许作为普通业务端点的节点池”，其中可以包含 VCC 和 ZCU。
     """
     rng = random.Random(seed)
 
-    if tc_weights is None:
-        # 车载网络以安全关键流为主
-        tc_weights = {
-            TrafficClass.TC8: 0.20,
-            TrafficClass.TC7: 0.40,
-            TrafficClass.TC5: 0.05,
-            TrafficClass.TC4: 0.05,
-            TrafficClass.TC3: 0.10,
-            TrafficClass.TC2: 0.15,
-            TrafficClass.TC1: 0.05,
-        }
+    if profile is None:
+        service_weights = {"camera": 0.35, "radar": 0.25, "sensor": 0.15, "control": 0.15, "be": 0.10}
+        traffic_kind = "BE"
+        deadline_relax = 5.0
+    else:
+        service_weights = profile.get("service_weights", {})
+        traffic_kind = profile.get("chapter3_traffic_kind", "BE")
+        deadline_relax = float(profile.get("chapter3_deadline_relax", 5.0))
 
-    tcs    = list(tc_weights.keys())
-    probs  = [tc_weights[tc] for tc in tcs]
-    total  = sum(probs)
-    probs  = [p / total for p in probs]
-
-    flows = []
+    flows: List[Flow] = []
     for i in range(n):
-        tc = rng.choices(tcs, weights=probs)[0]
-        _, _, max_dl, size_opts, _ = TC_PROFILE[tc]
-        size = rng.choice(size_opts)
-        period_choices = CANONICAL_PERIODS_MS[tc]
-        period = rng.choice(period_choices)
-        deadline = min(period, max_dl) if max_dl else period
+        service_type = _weighted_choice(rng, service_weights)
+        prof = SERVICE_PROFILES.get(service_type, SERVICE_PROFILES["be"])
+        size = int(rng.choice(prof["sizes"]))
+        period = int(rng.choice(prof["periods_ms"]))
+        deadline = float(period) * float(prof.get("deadline_factor", deadline_relax))
+        src, dst = _pick_src_dst(service_type, end_systems, rng, graph=graph)
 
-        # 随机选取不同源目
-        src, dst = rng.sample(end_systems, 2)
-
-        flows.append(Flow(
-            flow_id=i, src=src, dst=dst,
-            size_bytes=size, tc=tc,
-            priority=TC_TO_PRIORITY[tc],
-            period_ms=float(period),
-            deadline_ms=float(deadline),
-            period_us=int(period * 1000),
-            deadline_us=int(deadline * 1000),
-        ))
+        flows.append(
+            Flow(
+                flow_id=i,
+                src=src,
+                dst=dst,
+                size_bytes=size,
+                tc=prof["tc"],
+                priority=int(prof.get("priority", 1)),
+                service_type=service_type,
+                traffic_kind=traffic_kind,
+                period_ms=float(period),
+                deadline_ms=float(deadline),
+                period_us=period * 1000,
+                deadline_us=int(deadline * 1000),
+            )
+        )
 
     return flows
 
 
+def get_baseline_static_flows() -> List[Flow]:
+    """固定小规模基准流，主要用于快速调试和第四章初始状态构建。"""
+    from network.topology import (
+        VCC,
+        ZCU_FL,
+        ZCU_FR,
+        ZCU_ML,
+        ZCU_MR,
+        ZCU_RL,
+        ZCU_RR,
+    )
+
+    controllers = [ZCU_FR, ZCU_MR, ZCU_RR, ZCU_FL, ZCU_ML, ZCU_RL]
+    flows = []
+    for fid, dst in enumerate(controllers):
+        flows.append(
+            Flow(
+                flow_id=fid,
+                src=VCC,
+                dst=dst,
+                size_bytes=64,
+                tc=TrafficClass.TC1,
+                priority=1,
+                service_type="control",
+                traffic_kind="BE",
+                period_ms=20.0,
+                deadline_ms=100.0,
+                period_us=20000,
+                deadline_us=100000,
+            )
+        )
+    return flows
+
+
 def generate_burst_tt_flow(flow_id: int, end_systems: List[int], rng) -> dict:
-    """
-    生成突发TT流（在线场景，单位μs）
-    参考表4-2：安全关键TT流
-    """
+    """生成第四章动态突发 TT 流，仍保留强截止时间约束。"""
     src, dst = rng.choice(end_systems, 2, replace=False).tolist()
-    if rng.random() < 0.6:   # TC8：控制流
+    if rng.random() < 0.6:
         size = 64
         period_ms = int(rng.choice([5, 10, 20]))
-        priority  = 7
-    else:                     # TC7：感知媒体流
+        priority = 7
+    else:
         size = int(rng.choice([250, 500, 1000, 1500]))
         period_ms = int(rng.choice([5, 10]))
-        priority  = 6
+        priority = 6
     return {
-        'flow_id':    flow_id,
-        'type':       'TT',
-        'src':        int(src),
-        'dst':        int(dst),
-        'size_bytes': size,
-        'period_us':  period_ms * 1000,
-        'deadline_us': period_ms * 1000,   # deadline = period（TT流）
-        'priority':   priority,
+        "flow_id": flow_id,
+        "type": "TT",
+        "src": int(src),
+        "dst": int(dst),
+        "size_bytes": size,
+        "period_us": period_ms * 1000,
+        "deadline_us": 1000,
+        "priority": priority,
     }
 
 
 def generate_burst_be_flow(flow_id: int, end_systems: List[int], rng) -> dict:
-    """
-    生成突发BE流（在线场景，单位μs）
-    参考表4-2：BE流 ≤1500字节，零星触发
-    """
+    """生成第四章动态 BE 流：零星触发，不设置严格 deadline。"""
     src, dst = rng.choice(end_systems, 2, replace=False).tolist()
     return {
-        'flow_id':    flow_id,
-        'type':       'BE',
-        'src':        int(src),
-        'dst':        int(dst),
-        'size_bytes': int(rng.choice([64, 128, 256, 512, 1000, 1500])),
-        'period_us':  None,
-        'deadline_us': None,
-        'priority':   1,
+        "flow_id": flow_id,
+        "type": "BE",
+        "src": int(src),
+        "dst": int(dst),
+        "size_bytes": int(rng.choice([64, 128, 256, 512, 1000, 1500])),
+        "period_us": None,
+        "deadline_us": None,
+        "priority": 1,
     }

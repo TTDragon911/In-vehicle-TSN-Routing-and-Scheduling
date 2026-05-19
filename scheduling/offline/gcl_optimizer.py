@@ -105,6 +105,7 @@ def generate_gcl(
     flow_index: dict,
     bandwidth_bps: int,
     lcm: float,
+    initial_link_schedule: Optional[Dict] = None,
 ) -> Tuple[List[dict], Dict[Tuple, List]]:
     """
     生成GCL（门控控制列表）。
@@ -112,12 +113,20 @@ def generate_gcl(
     对每条成功调度的流，在超周期内周期性添加各链路的传输窗口。
     检测链路时隙冲突，冲突的流不加入GCL。
 
+    Args:
+        initial_link_schedule: 已被前序链流组占用的时隙（RACFP顺序调度时透传）；
+                               None表示从空白开始（直接调度模式）。
+
     Returns:
-        gcl: GCL条目列表
-        link_schedule: {(u,v): [(start_ms, end_ms), ...]}
+        gcl: 本次调度生成的GCL条目列表
+        link_schedule: 本次调度后的完整链路占用（含initial中的条目）
     """
     gcl: List[dict] = []
-    link_schedule: Dict[Tuple, List] = {}
+    # 深拷贝初始占用，避免跨链污染；RACFP顺序调度时每链继承上一链的占用状态
+    link_schedule: Dict[Tuple, List] = (
+        {k: list(v) for k, v in initial_link_schedule.items()}
+        if initial_link_schedule else {}
+    )
     delays = calculate_delay(solution, flows_df, flow_index, bandwidth_bps)
 
     for dinfo in delays:
@@ -274,11 +283,16 @@ def make_objective_function(
     w1: float = OBJ_W_PENALTY,
     w2: float = OBJ_W_FAILURE,
     w3: float = OBJ_W_DELAY,
+    initial_link_schedule: Optional[Dict] = None,
 ):
     """
     工厂函数：返回可传入mealpy优化器的目标函数。
 
     目标函数 F = w1·5P_norm + w2·(1-SR)^0.5 + w3·D_ratio
+
+    Args:
+        initial_link_schedule: RACFP顺序调度时传入已占用时隙，
+                               使优化器感知前序链的占用并避免冲突。
     """
     def objective_function(solution: List[float]) -> float:
         sol = [round(s, 6) for s in solution]
@@ -286,7 +300,8 @@ def make_objective_function(
             sol, flows_df, relationship_matrix, flow_index,
             bandwidth_bps=bandwidth_bps
         )
-        gcl, _ = generate_gcl(sol, flows_df, flow_index, bandwidth_bps, lcm)
+        gcl, _ = generate_gcl(sol, flows_df, flow_index, bandwidth_bps, lcm,
+                               initial_link_schedule)
         sr = calculate_success_rate(gcl, len(flows_df))
         failure_rate = (1.0 - sr) ** 0.5
 
