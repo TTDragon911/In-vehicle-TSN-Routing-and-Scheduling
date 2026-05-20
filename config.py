@@ -17,29 +17,29 @@ PROC_DELAY_ENABLE = False   # False=论文模式（仅传输+偏移时延）；T
 PROP_DELAY_ENABLE = False   # False=论文模式；True=含传播延迟（车内<25ns，通常忽略）
 
 # ── 网络物理参数 ─────────────────────────────────────────────────
-BW_BACKBONE_BPS = 1_000_000_000    # 骨干链路带宽：1 Gbps（符合IEEE 802.3bp车载以太网标准）
-BW_ACCESS_BPS   = 1_000_000_000    # 接入链路带宽：1 Gbps（SW→传感器/执行器）
+BW_BACKBONE_BPS = 100_000_000      # 骨干链路带宽：100 Mbps（用于论文复现压力场景）
+BW_ACCESS_BPS   = 100_000_000      # 接入链路带宽：100 Mbps（SW→传感器/执行器）
 
-PROP_DELAY_US_PER_M     = 0.005    # 传播延迟：0.005 μs/m（铜缆约0.5c ≈ 5ns/m）
-CABLE_LENGTH_BACKBONE_M = 5.0      # 骨干链路典型长度（m），车内节点间距约5m
-CABLE_LENGTH_ACCESS_M   = 1.0      # 接入链路典型长度（m），传感器到交换机约1m
+PROP_DELAY_US_PER_M     = 0.0      # 论文实验默认不计传播延迟；完整物理仿真可改为0.005
+CABLE_LENGTH_BACKBONE_M = 5.0      # 保留物理参数；仅当PROP_DELAY_US_PER_M>0时参与传播延迟计算
+CABLE_LENGTH_ACCESS_M   = 1.0      # 保留物理参数；当前论文口径下传播延迟为0，不影响端到端时延
 
 SW_PROC_DELAY_US = 0.0             # 交换机转发处理延迟（μs）；论文不计，设0；
 
 # 以太网帧开销（bytes）
 # 组成：目的MAC(6)+源MAC(6)+EtherType(2) = 14B；VLAN标签4B；FCS校验4B；帧间隙12B
-ETH_HEADER_BYTES   = 14
-VLAN_TAG_BYTES     = 4
-ETH_FCS_BYTES      = 4
-ETH_IFG_BYTES      = 12
-ETH_OVERHEAD_BYTES = ETH_HEADER_BYTES + VLAN_TAG_BYTES + ETH_FCS_BYTES + ETH_IFG_BYTES  # = 34B
+ETH_HEADER_BYTES   = 0
+VLAN_TAG_BYTES     = 0
+ETH_FCS_BYTES      = 0
+ETH_IFG_BYTES      = 0
+ETH_OVERHEAD_BYTES = ETH_HEADER_BYTES + VLAN_TAG_BYTES + ETH_FCS_BYTES + ETH_IFG_BYTES
 
-ETH_MIN_PAYLOAD = 46     # IEEE 802.3最小有效载荷（bytes）
+ETH_MIN_PAYLOAD = 0      # 论文中流大小已视为实际上线帧长，默认不再补最小帧或额外开销
 ETH_MAX_PAYLOAD = 1500   # 标准MTU（bytes）
 
 # ── TSN协议参数 ──────────────────────────────────────────────────
 N_QUEUES      = 8      # IEEE 802.1Q规定8个优先级队列（PCP 0~7，7为最高）
-GCL_SLOT_US   = 1.0    # GCL时隙粒度（μs）；1μs对应1Gbps下约125字节粒度
+GCL_SLOT_US   = 1.0    # GCL时隙粒度（μs）；用于门控时间离散化，独立于链路带宽
 GUARD_BAND_US = 1.0    # 保护带（μs）；防止低优先级帧抢占TT时隙窗口边界
 
 # 典型流周期集合（ms）；LCM=200ms即调度超周期
@@ -140,6 +140,8 @@ R_SUCCESS = 1.0    # 调度成功基础奖励
 R_FAIL    = -1.0   # 调度失败惩罚
 
 DELTA_COLLAB_US = 100   # 在线协作流同步时窗（μs）；对应离线的0.1ms
+CH4_DYNAMIC_TT_RATIO = 0.7
+CH4_DYNAMIC_BE_RATIO = 0.3
 
 # ── 实验规模配置 ─────────────────────────────────────────────────
 # 修改CH3_FLOW_SIZES后，data_generator.py的setup_all_datasets()和实验脚本会自动适配

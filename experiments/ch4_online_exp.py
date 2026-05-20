@@ -37,7 +37,8 @@ from utils.visualization import (plot_ch4_success_rate, plot_ch4_e2e,
                                   plot_radar_ch4)
 from config import (CH4_N_TRAIN_EPOCHS, CH4_STEPS_PER_EPOCH,
                     CH4_N_STATIC_FLOWS, CH4_N_TEST_EVENTS, CH4_N_RUNS,
-                    BW_BACKBONE_BPS, ETH_OVERHEAD_BYTES)
+                    BW_BACKBONE_BPS, ETH_OVERHEAD_BYTES,
+                    CH4_DYNAMIC_TT_RATIO, CH4_DYNAMIC_BE_RATIO)
 
 _TIMESTAMP  = datetime.now().strftime('%Y_%m_%d_%H_%M')
 _BASE_DIR   = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'results', 'ch4')
@@ -100,19 +101,24 @@ def load_ch3_initial_state(path: str, G_base):
 
 # ── 动态事件生成 ─────────────────────────────────────────────────
 class EventGenerator:
-    def __init__(self, prob_tt=0.5, prob_be=0.5, prob_fail=0.0, seed=42):
+    def __init__(self, prob_tt=CH4_DYNAMIC_TT_RATIO, prob_be=CH4_DYNAMIC_BE_RATIO, prob_fail=0.0, seed=42):
         self.probs = [prob_tt, prob_be, prob_fail]
         self.rng   = np.random.default_rng(seed)
         self._cnt  = 20000
+        self._event_idx = 0
 
     def next_event(self, G, end_systems):
-        choice = self.rng.choice([EVENT_TT, EVENT_BE, EVENT_FAIL], p=self.probs)
+        if self.probs[2] == 0 and abs(self.probs[0] - 0.7) < 1e-9 and abs(self.probs[1] - 0.3) < 1e-9:
+            choice = EVENT_TT if (self._event_idx % 10) < 7 else EVENT_BE
+            self._event_idx += 1
+        else:
+            choice = self.rng.choice([EVENT_TT, EVENT_BE, EVENT_FAIL], p=self.probs)
         if choice == EVENT_TT:
-            flow = generate_burst_tt_flow(self._cnt, end_systems, self.rng)
+            flow = generate_burst_tt_flow(self._cnt, end_systems, self.rng, graph=G)
             self._cnt += 1
             return {'type': EVENT_TT, 'flows': [flow], 'failed_edge': None}
         elif choice == EVENT_BE:
-            flow = generate_burst_be_flow(self._cnt, end_systems, self.rng)
+            flow = generate_burst_be_flow(self._cnt, end_systems, self.rng, graph=G)
             self._cnt += 1
             return {'type': EVENT_BE, 'flows': [flow], 'failed_edge': None}
         else:
@@ -129,6 +135,42 @@ class EventGenerator:
         return edges[int(self.rng.integers(0, len(edges)))]
 
 
+def expand_dep_matrix_for_dynamic_flow(dep_matrix, flow_index, dynamic_flow, existing_flows):
+    """
+    动态 TT 流到达后扩展 DEP 矩阵。
+    这里按论文依赖语义做增量更新：
+      - 同目的节点：建立协作依赖；
+      - 已有流 dst == 新流 src：已有流先完成，新流再发送；
+      - 新流 dst == 已有流 src：新流先完成，已有流再发送。
+    """
+    old_n = dep_matrix.shape[0] if dep_matrix is not None and dep_matrix.size else len(flow_index)
+    new_n = old_n + 1
+    updated = np.zeros((new_n, new_n), dtype=int)
+    if dep_matrix is not None and dep_matrix.size:
+        updated[:old_n, :old_n] = dep_matrix[:old_n, :old_n]
+
+    new_index = dict(flow_index)
+    dyn_idx = old_n
+    new_index[dynamic_flow["flow_id"]] = dyn_idx
+
+    for flow in existing_flows:
+        fid = flow["flow_id"]
+        if fid not in new_index or fid == dynamic_flow["flow_id"]:
+            continue
+        idx = new_index[fid]
+        if flow.get("dst") == dynamic_flow.get("dst"):
+            updated[dyn_idx, idx] = 2
+            updated[idx, dyn_idx] = 2
+        elif flow.get("dst") == dynamic_flow.get("src"):
+            updated[idx, dyn_idx] = 1
+            updated[dyn_idx, idx] = -1
+        elif dynamic_flow.get("dst") == flow.get("src"):
+            updated[dyn_idx, idx] = 1
+            updated[idx, dyn_idx] = -1
+
+    return updated, new_index
+
+
 # ── 场景构建 ─────────────────────────────────────────────────────
 def _make_scenario(scenario_type: str, n_events: int, seed: int,
                    G_base, static_flows: list, degraded_flows: list = None,
@@ -142,7 +184,11 @@ def _make_scenario(scenario_type: str, n_events: int, seed: int,
     dep_mat = generate_dep_matrix(static_flows, seed=int(seed))
     fi      = {f['flow_id']: i for i, f in enumerate(static_flows)}
 
-    prob = (0.5, 0.5, 0.0) if scenario_type == 'burst' else (0.15, 0.05, 0.80)
+    prob = (
+        (CH4_DYNAMIC_TT_RATIO, CH4_DYNAMIC_BE_RATIO, 0.0)
+        if scenario_type == 'burst'
+        else (0.14, 0.06, 0.80)
+    )
     gen    = EventGenerator(*prob, seed=int(seed))
     events = [gen.next_event(G, es) for _ in range(n_events)]
     for flow in degraded_flows or []:
@@ -199,6 +245,10 @@ def run_method(method_name: str, method_obj, scenario: dict) -> dict:
         target_flows = list(ev.get('flows', []))
         failed_edge  = ev.get('failed_edge')
         for f in target_flows:
+            if f.get('type') == 'TT' and f['flow_id'] not in fi:
+                dep_mat, fi = expand_dep_matrix_for_dynamic_flow(
+                    dep_mat, fi, f, list(all_flows.values())
+                )
             all_flows[f['flow_id']] = f
 
         if ev['type'] == EVENT_FAIL and not target_flows:

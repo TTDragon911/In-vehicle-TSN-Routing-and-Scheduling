@@ -18,6 +18,13 @@ from network.topology import build_invehicle_topology, get_end_systems, get_thes
 from network.flow_model import generate_random_flows, get_baseline_static_flows, TrafficClass
 from scheduling.offline.dep_matrix import generate_dep_matrix
 from thesis_profile import THESIS_PROFILE
+from config import (
+    BW_BACKBONE_BPS,
+    N_QUEUES,
+    PROP_DELAY_US_PER_M,
+    CABLE_LENGTH_BACKBONE_M,
+    SW_PROC_DELAY_US,
+)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _GENERATED_DIR = os.path.join(_HERE, 'generated')
@@ -111,10 +118,10 @@ def generate_topology_csv(output_dir: str) -> None:
         seen.add(key)
         edge_rows.append({
             'src': u, 'dst': v,
-            'rate': d.get('bandwidth', 1_000_000_000),
-            'q_num': d.get('n_queues', 8),
-            't_proc': d.get('proc_delay_us', 2.0),
-            't_prop': d.get('prop_delay_us', 0.025),
+            'rate': d.get('bandwidth', BW_BACKBONE_BPS),
+            'q_num': d.get('n_queues', N_QUEUES),
+            't_proc': d.get('proc_delay_us', SW_PROC_DELAY_US),
+            't_prop': d.get('prop_delay_us', PROP_DELAY_US_PER_M * CABLE_LENGTH_BACKBONE_M),
         })
     pd.DataFrame(edge_rows).to_csv(os.path.join(output_dir, '1_topo.csv'), index=False)
     print(f"[DataGen] 拓扑文件已保存至 {output_dir}/")

@@ -155,6 +155,50 @@ def calculate_weighted_priority_single(
     return sorted_ids, priority_list
 
 
+def calculate_scheduling_units_priority(
+    scheduling_units: List[List[int]],
+    flows_df: pd.DataFrame,
+    w1: float = RACFP_W1,
+    w2: float = RACFP_W2,
+    w3: float = RACFP_W3,
+) -> Tuple[List[List[int]], List[Tuple[int, float]]]:
+    """
+    将链流组和单独流都视为调度单元，统一计算加权优先级。
+
+    论文中的孤立流并不是“链流全部排完之后再处理”的尾部任务，而是长度为1
+    的链流单元，也需要和多流链一起参与优先级排序。
+    """
+    if flows_df.index.name != 'flow_id' and 'flow_id' in flows_df.columns:
+        flows_df = flows_df.set_index('flow_id')
+
+    max_priority = 7
+    min_priority = 0
+    max_size = flows_df['size'].max() if 'size' in flows_df else 1500.0
+    min_size = flows_df['size'].min() if 'size' in flows_df else 64.0
+    max_dl = flows_df['deadline'].max() if 'deadline' in flows_df else 200.0
+    min_dl = flows_df['deadline'].min() if 'deadline' in flows_df else 1.0
+    size_range = max(max_size - min_size, 1e-6)
+    dl_range = max((1/min_dl) - (1/max_dl), 1e-6)
+
+    priorities = []
+    for unit_id, unit in enumerate(scheduling_units):
+        total = 0.0
+        for flow_id in unit:
+            row = flows_df.loc[flow_id]
+            p = float(row.get('priority', 6))
+            s = float(row.get('size', 1500))
+            d = float(row.get('deadline', 1))
+            norm_p = p / max(max_priority - min_priority, 1e-6)
+            norm_s = (s - min_size) / size_range
+            norm_d = ((1.0/d) - (1.0/max_dl)) / dl_range
+            total += w1*norm_p + w2*norm_s + w3*norm_d
+        priorities.append((unit_id, total / len(unit)))
+
+    priorities.sort(key=lambda x: x[1], reverse=True)
+    sorted_units = [scheduling_units[unit_id] for unit_id, _ in priorities]
+    return sorted_units, priorities
+
+
 # ── RACFP主流程 ──────────────────────────────────────────────────
 class RACFP:
     """
@@ -205,7 +249,7 @@ class RACFP:
         ]
         unrelated_ids_by_id = [idx_to_id[idx] for idx in unrelated_ids]
 
-        # Step 3: 排序
+        # Step 3: 分别保留链流和孤立流内部排序信息，便于日志和结果分析
         df_idx = flows_df.set_index('flow_id') if 'flow_id' in flows_df.columns \
                  else flows_df
         sorted_chains, chain_priorities = calculate_weighted_priority_chain(
@@ -215,14 +259,18 @@ class RACFP:
             unrelated_ids_by_id, df_idx, self.w1, self.w2, self.w3
         )
 
-        # Step 4: 合并调度顺序（链流组整体视为一个调度单元）
-        scheduling_order = sorted_chains + [[fid] for fid in sorted_unrelated]
+        # Step 4: 链流组和孤立流统一作为调度单元排序
+        unit_candidates = chain_flows_by_id + [[fid] for fid in unrelated_ids_by_id]
+        scheduling_order, unit_priorities = calculate_scheduling_units_priority(
+            unit_candidates, df_idx, self.w1, self.w2, self.w3
+        )
 
         return {
             'chain_flows': sorted_chains,
             'unrelated_flows': sorted_unrelated,
             'chain_priorities': chain_priorities,
             'unrelated_priorities': unrelated_priorities,
+            'unit_priorities': unit_priorities,
             'scheduling_order': scheduling_order,
             'n_chains': len(sorted_chains),
             'n_unrelated': len(sorted_unrelated),

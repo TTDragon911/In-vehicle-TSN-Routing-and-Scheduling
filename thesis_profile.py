@@ -16,10 +16,10 @@ import pandas as pd
 
 
 THESIS_PROFILE = {
-    # 第三章作为静态全局调度输入时，按导师确认口径全部视为 BE 流。
-    # “BE”在这里不是不调度，而是截止时间约束相对弱化，失败流后续进入第四章。
-    "chapter3_traffic_kind": "BE",
-    "chapter3_deadline_relax": 5.0,
+    # 第三章作为静态全局调度输入时，按论文口径全部视为 TT 流。
+    # 第三章调度失败的流在导入第四章时才降级为 BE backlog。
+    "chapter3_traffic_kind": "TT",
+    "chapter3_deadline_relax": 1.0,
     "dependency_mode": "random",
     "dependency_seq_collab_ratio": (0.6, 0.4),
     # 业务类型采样比例：控制流必须满足 ECU/VCC -> 控制器，其余为感知/普通 BE。

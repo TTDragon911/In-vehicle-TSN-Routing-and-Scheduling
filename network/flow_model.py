@@ -1,12 +1,13 @@
 """
 车载 TSN 流量模型。
 
-这个文件只负责“流长什么样”和“如何按论文口径生成流”。路由路径由
-data_generator 根据 topology 计算，调度由 offline/online 模块处理。
+这个文件只负责定义数据流字段，以及按论文口径生成第三章静态 TT 流和
+第四章动态 TT/BE 流。路由路径由 data_generator 根据 topology 计算，
+离线/在线调度由 scheduling 模块处理。
 
-导师确认后的复现口径：
-- 第三章输入流统一按 BE 流处理，截止时间约束相对弱化。
-- 第四章优先处理动态事件；第三章调度失败的流可降级为 BE 后进入第四章。
+论文复现口径：
+- 第三章输入为 TT 流，必须参与离线门控时隙调度。
+- 第四章动态事件包含 TT 和 BE；第三章调度失败流才在第四章中降级为 BE backlog。
 - VCC 可以作为源/目的节点。
 - 控制流只能由 ECU/ZCU 或 VCC 发出，目的节点只能是控制器。
 """
@@ -38,50 +39,48 @@ TC_TO_PRIORITY = {
 }
 
 
-# 参数范围按论文表 4-2 和车载业务语义整理。第三章虽然按 BE 处理，但仍保留
-# 业务类型差异，使帧长、周期、路径压力接近论文场景。
 SERVICE_PROFILES = {
     "control": {
-        "tc": TrafficClass.TC1,
+        "tc": TrafficClass.TC8,
         "sizes": [64],
         "periods_ms": [5, 10, 20],
-        "deadline_factor": 5.0,
-        "priority": 1,
+        "deadline_factor": 1.0,
+        "priority": 7,
     },
     "camera": {
-        "tc": TrafficClass.TC1,
+        "tc": TrafficClass.TC7,
         "sizes": [500, 1000, 1500],
         "periods_ms": [5, 10],
-        "deadline_factor": 5.0,
-        "priority": 1,
+        "deadline_factor": 1.0,
+        "priority": 6,
     },
     "radar": {
-        "tc": TrafficClass.TC1,
+        "tc": TrafficClass.TC7,
         "sizes": [250, 500],
         "periods_ms": [5, 10],
-        "deadline_factor": 5.0,
-        "priority": 1,
+        "deadline_factor": 1.0,
+        "priority": 6,
     },
     "sensor": {
-        "tc": TrafficClass.TC1,
+        "tc": TrafficClass.TC8,
         "sizes": [64, 128],
         "periods_ms": [5, 10, 20],
-        "deadline_factor": 5.0,
-        "priority": 1,
+        "deadline_factor": 1.0,
+        "priority": 7,
     },
     "be": {
-        "tc": TrafficClass.TC1,
+        "tc": TrafficClass.TC5,
         "sizes": [64, 128, 256, 512, 1000, 1500],
         "periods_ms": [20, 50, 100, 200],
-        "deadline_factor": 5.0,
-        "priority": 1,
+        "deadline_factor": 1.0,
+        "priority": 5,
     },
 }
 
 
 @dataclass
 class Flow:
-    """一条端到端数据流，离线实验用 ms，在线实验用 us。"""
+    """一条端到端数据流。第三章使用 ms，第四章使用 us。"""
 
     flow_id: int
     src: int
@@ -90,7 +89,7 @@ class Flow:
     tc: TrafficClass
     priority: int
     service_type: str = "be"
-    traffic_kind: str = "BE"
+    traffic_kind: str = "TT"
     period_ms: Optional[float] = None
     deadline_ms: Optional[float] = None
     period_us: Optional[int] = None
@@ -139,7 +138,7 @@ class Flow:
             tc=tc,
             priority=int(d.get("priority", 1)),
             service_type=str(d.get("service_type", "be")),
-            traffic_kind=str(d.get("traffic_kind", d.get("type", "BE"))),
+            traffic_kind=str(d.get("traffic_kind", d.get("type", "TT"))),
             period_ms=float(period) if period not in (None, "") else None,
             deadline_ms=float(deadline) if deadline not in (None, "") else None,
             period_us=int(float(period) * 1000) if period not in (None, "") else None,
@@ -155,15 +154,38 @@ def _weighted_choice(rng: random.Random, weights: dict) -> str:
 
 
 def _pick_src_dst(service_type: str, all_nodes: List[int], rng: random.Random, graph=None):
-    if service_type == "control" and graph is not None:
-        from network.topology import get_control_destinations, get_control_sources
+    if graph is not None:
+        from network.topology import (
+            get_control_destinations,
+            get_control_sources,
+            get_controller_nodes,
+        )
 
+    if service_type == "control" and graph is not None:
         src_pool = get_control_sources(graph)
         dst_pool = get_control_destinations(graph)
         src = rng.choice(src_pool)
         dst_choices = [node for node in dst_pool if node != src]
-        dst = rng.choice(dst_choices or dst_pool)
-        return int(src), int(dst)
+        return int(src), int(rng.choice(dst_choices or dst_pool))
+
+    if graph is not None:
+        controllers = get_controller_nodes(graph)
+        matching_sources = [
+            n for n, d in graph.nodes(data=True)
+            if d.get("device_type") == service_type
+        ]
+        if service_type in {"camera", "radar", "sensor"} and matching_sources:
+            return int(rng.choice(matching_sources)), int(rng.choice(controllers))
+
+        actuators = [
+            n for n, d in graph.nodes(data=True)
+            if d.get("device_type") == "actuator"
+        ]
+        src_pool = list(dict.fromkeys(all_nodes))
+        dst_pool = list(dict.fromkeys(controllers + actuators))
+        src = rng.choice(src_pool)
+        dst_choices = [node for node in dst_pool if node != src]
+        return int(src), int(rng.choice(dst_choices or dst_pool))
 
     src, dst = rng.sample(all_nodes, 2)
     return int(src), int(dst)
@@ -178,21 +200,27 @@ def generate_random_flows(
     graph=None,
 ) -> List[Flow]:
     """
-    按论文复现实验口径生成第三章静态流集合。
+    按论文口径生成第三章静态 TT 流集合。
 
-    参数名 end_systems 为了兼容旧调用保留；在 thesis profile 下它实际代表
-    “允许作为普通业务端点的节点池”，其中可以包含 VCC 和 ZCU。
+    end_systems 参数为兼容旧接口保留；在 thesis profile 下实际传入的是允许
+    作为业务端点的节点池，其中可以包含 VCC 和 ZCU。
     """
     rng = random.Random(seed)
 
     if profile is None:
-        service_weights = {"camera": 0.35, "radar": 0.25, "sensor": 0.15, "control": 0.15, "be": 0.10}
-        traffic_kind = "BE"
-        deadline_relax = 5.0
+        service_weights = {
+            "camera": 0.35,
+            "radar": 0.25,
+            "sensor": 0.15,
+            "control": 0.15,
+            "be": 0.10,
+        }
+        traffic_kind = "TT"
+        deadline_relax = 1.0
     else:
         service_weights = profile.get("service_weights", {})
-        traffic_kind = profile.get("chapter3_traffic_kind", "BE")
-        deadline_relax = float(profile.get("chapter3_deadline_relax", 5.0))
+        traffic_kind = profile.get("chapter3_traffic_kind", "TT")
+        deadline_relax = float(profile.get("chapter3_deadline_relax", 1.0))
 
     flows: List[Flow] = []
     for i in range(n):
@@ -201,6 +229,8 @@ def generate_random_flows(
         size = int(rng.choice(prof["sizes"]))
         period = int(rng.choice(prof["periods_ms"]))
         deadline = float(period) * float(prof.get("deadline_factor", deadline_relax))
+        if traffic_kind == "TT":
+            deadline = min(deadline, float(period))
         src, dst = _pick_src_dst(service_type, end_systems, rng, graph=graph)
 
         flows.append(
@@ -244,22 +274,47 @@ def get_baseline_static_flows() -> List[Flow]:
                 src=VCC,
                 dst=dst,
                 size_bytes=64,
-                tc=TrafficClass.TC1,
-                priority=1,
+                tc=TrafficClass.TC8,
+                priority=7,
                 service_type="control",
-                traffic_kind="BE",
+                traffic_kind="TT",
                 period_ms=20.0,
-                deadline_ms=100.0,
+                deadline_ms=20.0,
                 period_us=20000,
-                deadline_us=100000,
+                deadline_us=20000,
             )
         )
     return flows
 
 
-def generate_burst_tt_flow(flow_id: int, end_systems: List[int], rng) -> dict:
-    """生成第四章动态突发 TT 流，仍保留强截止时间约束。"""
+def _pick_dynamic_endpoint_pair(end_systems: List[int], rng, graph=None):
+    if graph is not None:
+        from network.topology import get_controller_nodes
+
+        controllers = get_controller_nodes(graph)
+        perception_nodes = [
+            n for n, d in graph.nodes(data=True)
+            if d.get("device_type") in ("camera", "radar", "sensor")
+        ]
+        actuator_nodes = [
+            n for n, d in graph.nodes(data=True)
+            if d.get("device_type") == "actuator"
+        ]
+        if float(rng.random()) < 0.75 and perception_nodes:
+            return int(rng.choice(perception_nodes)), int(rng.choice(controllers))
+        src_pool = controllers
+        dst_pool = list(dict.fromkeys(controllers + actuator_nodes))
+        src = int(rng.choice(src_pool))
+        dst_choices = [node for node in dst_pool if node != src]
+        return src, int(rng.choice(dst_choices or dst_pool))
+
     src, dst = rng.choice(end_systems, 2, replace=False).tolist()
+    return int(src), int(dst)
+
+
+def generate_burst_tt_flow(flow_id: int, end_systems: List[int], rng, graph=None) -> dict:
+    """生成第四章动态 TT 流，保留周期、deadline 和优先级约束。"""
+    src, dst = _pick_dynamic_endpoint_pair(end_systems, rng, graph=graph)
     if rng.random() < 0.6:
         size = 64
         period_ms = int(rng.choice([5, 10, 20]))
@@ -275,14 +330,14 @@ def generate_burst_tt_flow(flow_id: int, end_systems: List[int], rng) -> dict:
         "dst": int(dst),
         "size_bytes": size,
         "period_us": period_ms * 1000,
-        "deadline_us": 1000,
+        "deadline_us": period_ms * 1000,
         "priority": priority,
     }
 
 
-def generate_burst_be_flow(flow_id: int, end_systems: List[int], rng) -> dict:
-    """生成第四章动态 BE 流：零星触发，不设置严格 deadline。"""
-    src, dst = rng.choice(end_systems, 2, replace=False).tolist()
+def generate_burst_be_flow(flow_id: int, end_systems: List[int], rng, graph=None) -> dict:
+    """生成第四章动态 BE 流；BE 不设置严格 deadline。"""
+    src, dst = _pick_dynamic_endpoint_pair(end_systems, rng, graph=graph)
     return {
         "flow_id": flow_id,
         "type": "BE",

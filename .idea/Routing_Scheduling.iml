@@ -2,8 +2,10 @@
 <module type="PYTHON_MODULE" version="4">
   <component name="NewModuleRootManager">
     <content url="file://$MODULE_DIR$">
+      <sourceFolder url="file://$MODULE_DIR$" isTestSource="false" />
       <excludeFolder url="file://$MODULE_DIR$/.venv" />
     </content>
+    <content url="file://$MODULE_DIR$/../run/mealpy-3.0.1" />
     <orderEntry type="jdk" jdkName="vehicle_tsn" jdkType="Python SDK" />
     <orderEntry type="sourceFolder" forTests="false" />
   </component>

@@ -201,7 +201,7 @@ def export_ch4_initial_state(
         flows.append(
             {
                 "flow_id": flow_id,
-                "type": "BE",
+                "type": "BE" if flow_id in degraded_ids else "TT",
                 "src": int(row["src"]),
                 "dst": int(row["dst"]),
                 "size_bytes": int(row["size"]),
@@ -227,6 +227,23 @@ def export_ch4_initial_state(
 
 
 # ── RACFP顺序调度 ─────────────────────────────────────────────────
+
+def _merge_new_link_schedule(global_link_schedule: dict, returned_schedule: dict) -> None:
+    """
+    将本链新增时隙合并到全局占用表。
+
+    generate_gcl(..., initial_link_schedule=global_link_schedule) 返回的是
+    “初始占用 + 本链新增占用”的完整表。如果直接 extend，会把前序链的占用
+    在每个调度单元后重复复制，导致后续冲突检测越来越慢。
+    """
+    for key, intervals in returned_schedule.items():
+        existing = global_link_schedule.setdefault(key, [])
+        existing_set = set(existing)
+        for interval in intervals:
+            if interval not in existing_set:
+                existing.append(interval)
+                existing_set.add(interval)
+
 
 def _run_racfp_sequential(
     optimizer_name: str,
@@ -304,8 +321,7 @@ def _run_racfp_sequential(
 
         global_gcl.extend(chain_gcl)
         # 将本链占用合并到全局占用表，供下一链使用
-        for k, v in chain_link_sched.items():
-            global_link_schedule.setdefault(k, []).extend(v)
+        _merge_new_link_schedule(global_link_schedule, chain_link_sched)
 
     total_runtime = racfp_time_s + opt_time   # RACFP时间计入总时间
     return global_gcl, fitness_history, total_runtime, global_sol

@@ -18,15 +18,42 @@ from scheduling.offline.gcl_optimizer import (
 )
 from scheduling.online.algorithms import ALGORITHM_REGISTRY as ONLINE_ALGORITHMS
 from scheduling.online.slot_matrix import SlotMatrix
+from experiments.ch4_online_exp import EventGenerator, expand_dep_matrix_for_dynamic_flow
+from experiments.ch3_offline_exp import _merge_new_link_schedule
+
+
+def test_dep_matrix_sequence_dependency_uses_dst_to_src_chain():
+    """顺序依赖来自业务链：前序流的目的节点，是后续流的源节点。"""
+    flows = [
+        {"flow_id": 0, "src": 13, "dst": 1},
+        {"flow_id": 1, "src": 1, "dst": 23},
+        {"flow_id": 2, "src": 13, "dst": 2},
+    ]
+
+    dep_matrix = generate_dep_matrix(flows, lambda_val=1.0, seed=42)
+
+    assert dep_matrix[0, 1] == 1
+    assert dep_matrix[1, 0] == -1
+    assert dep_matrix[0, 2] == 0
+    assert dep_matrix[2, 0] == 0
 
 
 def test_generate_300_flow_dataset_matches_thesis_scale(tmp_path):
-    """论文图3-7/3-8包含300条流，这里验证数据生成入口不会漏掉该规模。"""
+    """包含300条流。"""
     flows_df = generate_flowset_csv(300, str(tmp_path / "300flows"), seed=42)
 
     assert len(flows_df) == 300
     assert ((flows_df["src"] == VCC) | (flows_df["dst"] == VCC)).any()
-    assert set(flows_df["traffic_kind"]) == {"BE"}
+    assert set(flows_df["traffic_kind"]) == {"TT"}
+
+
+def test_racfp_schedule_merge_does_not_duplicate_initial_occupancy():
+    global_schedule = {(0, 1): [(0.0, 0.1)]}
+    returned_schedule = {(0, 1): [(0.0, 0.1), (0.2, 0.3)]}
+
+    _merge_new_link_schedule(global_schedule, returned_schedule)
+
+    assert global_schedule == {(0, 1): [(0.0, 0.1), (0.2, 0.3)]}
 
 
 def test_lbkprga_smoke_runs_with_small_budget(tmp_path):
@@ -107,3 +134,54 @@ def test_ch4_online_algorithms_smoke_train_and_infer():
         assert event_flow["flow_id"] in result, name
         assert "success" in result[event_flow["flow_id"]], name
         assert "inference_us" in result[event_flow["flow_id"]], name
+
+
+def test_ch4_dynamic_events_use_7_to_3_tt_be_ratio_and_update_dep_matrix():
+    graph = build_invehicle_topology()
+    generator = EventGenerator(prob_tt=0.7, prob_be=0.3, prob_fail=0.0, seed=2026)
+    events = [generator.next_event(graph, get_end_systems(graph)) for _ in range(100)]
+    types = [event["flows"][0]["type"] for event in events]
+
+    assert types.count("TT") == 70
+    assert types.count("BE") == 30
+
+    static_flows = [
+        {"flow_id": 0, "src": VCC, "dst": 1, "size_bytes": 64, "period_us": 5000, "deadline_us": 5000, "priority": 7},
+    ]
+    dep_matrix = np.zeros((1, 1), dtype=int)
+    flow_index = {0: 0}
+    dynamic_flow = {"flow_id": 100, "src": VCC, "dst": 1, "size_bytes": 128, "period_us": 10000, "deadline_us": 10000, "priority": 7}
+
+    updated, updated_index = expand_dep_matrix_for_dynamic_flow(
+        dep_matrix,
+        flow_index,
+        dynamic_flow,
+        static_flows,
+    )
+
+    assert updated.shape == (2, 2)
+    assert updated_index[100] == 1
+    assert updated[1, 0] != 0 or updated[0, 1] != 0
+
+
+def test_ch4_dynamic_dep_update_uses_dst_to_src_chain_not_same_source():
+    static_flows = [
+        {"flow_id": 0, "src": 13, "dst": 1, "type": "TT"},
+        {"flow_id": 1, "src": 13, "dst": 2, "type": "TT"},
+    ]
+    dep_matrix = np.zeros((2, 2), dtype=int)
+    flow_index = {0: 0, 1: 1}
+    dynamic_flow = {"flow_id": 100, "src": 1, "dst": 23, "type": "TT"}
+
+    updated, updated_index = expand_dep_matrix_for_dynamic_flow(
+        dep_matrix,
+        flow_index,
+        dynamic_flow,
+        static_flows,
+    )
+
+    dyn_idx = updated_index[100]
+    assert updated[0, dyn_idx] == 1
+    assert updated[dyn_idx, 0] == -1
+    assert updated[1, dyn_idx] == 0
+    assert updated[dyn_idx, 1] == 0

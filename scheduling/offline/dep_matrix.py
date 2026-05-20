@@ -12,14 +12,22 @@
   - 协作依赖（rel=2）：目的节点相同的流，表示多路传感数据需融合处理
     当 2 ≤ S_des < 4 时，选2条流建立协作关系
     当 S_des ≥ 4 时，选 λ·S_des 条流建立协作关系
-  - 顺序依赖（rel=1/-1）：源节点相同的流，表示处理管线中有先后顺序
-    当 S_src > 2 时，选 λ·(S_src-1) 条流与其接收流建立顺序关系
+  - 顺序依赖（rel=1/-1）：前序流的目的节点等于后序流的源节点，
+    表示数据先到达某控制/融合节点，再由该节点发出后续控制流
+    对候选链路按 λ 比例抽样建立顺序关系
 """
 
 import numpy as np
 import random
+from collections import defaultdict
 from typing import List, Union
 import pandas as pd
+
+
+PERCEPTION_SERVICES = {"camera", "radar", "sensor"}
+CONTROL_SERVICES = {"control"}
+VCC_NODE_ID = 0
+AVM_CAMERA_NODES = {13, 16, 18, 19, 22}
 
 
 def generate_dep_matrix(
@@ -44,57 +52,105 @@ def generate_dep_matrix(
     if isinstance(flows, pd.DataFrame):
         srcs = flows['src'].tolist()
         dsts = flows['dst'].tolist()
+        services = flows['service_type'].tolist() if 'service_type' in flows else [""] * len(flows)
         num_flows = len(flows)
     else:
         # Flow对象列表或dict列表
         srcs = [f['src'] if isinstance(f, dict) else f.src for f in flows]
         dsts = [f['dst'] if isinstance(f, dict) else f.dst for f in flows]
+        services = [
+            f.get('service_type', '') if isinstance(f, dict)
+            else getattr(f, 'service_type', '')
+            for f in flows
+        ]
         num_flows = len(flows)
 
     relationship_matrix = np.zeros((num_flows, num_flows), dtype=int)
 
-    # ── 协作依赖：同目的节点的流 ────────────────────────────────
-    dst_groups: dict = {}
-    for idx, dst in enumerate(dsts):
-        dst_groups.setdefault(dst, []).append(idx)
+    has_service_semantics = any(str(service).strip() for service in services)
+    if not has_service_semantics:
+        chain_candidates = [
+            (pre_idx, post_idx)
+            for pre_idx, pre_dst in enumerate(dsts)
+            for post_idx, post_src in enumerate(srcs)
+            if pre_idx != post_idx and pre_dst == post_src
+        ]
+        for pre_idx, post_idx in chain_candidates:
+            relationship_matrix[pre_idx, post_idx] = 1
+            relationship_matrix[post_idx, pre_idx] = -1
+        return relationship_matrix
 
-    for dst_node, dest_flows in dst_groups.items():
-        S_des = len(dest_flows)
-        if S_des < 2:
-            continue
-        if 2 <= S_des < 4:
-            selected = rng.sample(dest_flows, 2)
-            relationship_matrix[selected[0], selected[1]] = 2
-            relationship_matrix[selected[1], selected[0]] = 2
-        else:  # S_des >= 4
-            k = max(2, int(lambda_val * S_des))
-            k = min(k, S_des)
-            selected = rng.sample(dest_flows, k)
-            for i in range(len(selected) - 1):
-                relationship_matrix[selected[i], selected[i + 1]] = 2
-                relationship_matrix[selected[i + 1], selected[i]] = 2
+    # ── 业务链模板化依赖 ────────────────────────────────────────
+    # 不再把所有 same-dst / dst-to-src 候选全局连边，而是按“融合输入 + 后续控制”
+    # 的小业务任务建 DEP。这样每个任务形成一条短链，未进入任务的流保持独立。
+    dst_groups = defaultdict(list)
+    outgoing_by_src = defaultdict(list)
+    for idx, (src, dst) in enumerate(zip(srcs, dsts)):
+        dst_groups[dst].append(idx)
+        outgoing_by_src[src].append(idx)
 
-    # ── 顺序依赖：同源节点的流 ──────────────────────────────────
-    src_groups: dict = {}
-    for idx, src in enumerate(srcs):
-        src_groups.setdefault(src, []).append(idx)
+    used_count = [0] * num_flows
+    max_dep_per_flow = 2
 
-    for src_node, src_flows in src_groups.items():
-        S_src = len(src_flows)
-        if S_src <= 2:
+    def _can_use(idx: int) -> bool:
+        return used_count[idx] < max_dep_per_flow
+
+    def _mark(*idxs: int) -> None:
+        for idx in idxs:
+            used_count[idx] += 1
+
+    # AVM环视融合：车身周围摄像头发往VCC时，需要在极小窗口内同步到达。
+    # 这里按相邻流链式连接协作关系，既能表达同一融合任务，又避免全连接过密。
+    avm_candidates = [
+        idx for idx, (src, dst, service) in enumerate(zip(srcs, dsts, services))
+        if int(dst) == VCC_NODE_ID
+        and int(src) in AVM_CAMERA_NODES
+        and str(service).lower() == "camera"
+        and _can_use(idx)
+    ]
+    rng.shuffle(avm_candidates)
+    for left, right in zip(avm_candidates, avm_candidates[1:]):
+        if not (_can_use(left) and _can_use(right)):
             continue
-        k = max(1, int(lambda_val * (S_src - 1)))
-        k = min(k, S_src)
-        selected = rng.sample(src_flows, k)
-        # 找目的节点与src相同的流（接收流）
-        incoming = [i for i, dst in enumerate(dsts) if dst == src_node]
-        if not incoming:
+        relationship_matrix[left, right] = 2
+        relationship_matrix[right, left] = 2
+        _mark(left, right)
+
+    for dst_node, incoming in dst_groups.items():
+        perception = [
+            idx for idx in incoming
+            if str(services[idx]).lower() in PERCEPTION_SERVICES and _can_use(idx)
+        ]
+        controls = [
+            idx for idx in outgoing_by_src.get(dst_node, [])
+            if str(services[idx]).lower() in CONTROL_SERVICES and _can_use(idx)
+        ]
+
+        # 没有“到达控制/融合节点后的后续流”时，不把同目的流强行连成链。
+        if not controls:
             continue
-        for fi in selected:
-            related_flow = rng.choice(incoming)
-            if relationship_matrix[fi, related_flow] == 0:
-                relationship_matrix[fi, related_flow] = -1
-                relationship_matrix[related_flow, fi] = 1
+
+        rng.shuffle(perception)
+        rng.shuffle(controls)
+        n_tasks = min(len(controls), max(1, int(lambda_val * len(perception))))
+
+        for task_i in range(n_tasks):
+            if len(perception) < 1:
+                break
+            post_idx = controls[task_i]
+            n_inputs = 2 if len(perception) >= 2 and rng.random() < 0.6 else 1
+            inputs = [perception.pop(0) for _ in range(min(n_inputs, len(perception)))]
+
+            if len(inputs) == 2 and relationship_matrix[inputs[0], inputs[1]] == 0:
+                relationship_matrix[inputs[0], inputs[1]] = 2
+                relationship_matrix[inputs[1], inputs[0]] = 2
+                _mark(inputs[0], inputs[1])
+
+            for pre_idx in inputs:
+                if relationship_matrix[pre_idx, post_idx] == 0 and _can_use(pre_idx) and _can_use(post_idx):
+                    relationship_matrix[pre_idx, post_idx] = 1
+                    relationship_matrix[post_idx, pre_idx] = -1
+                    _mark(pre_idx, post_idx)
 
     return relationship_matrix
 
