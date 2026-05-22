@@ -28,7 +28,7 @@ THESIS_PROFILE = {
         "camera": 0.30,
         "radar": 0.20,
         "sensor": 0.10,
-        "be": 0.10,
+        "periodic_tt": 0.10,
     },
 }
 

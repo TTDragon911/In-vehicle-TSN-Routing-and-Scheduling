@@ -176,10 +176,10 @@ def get_end_systems(G: nx.DiGraph) -> list:
 
 def get_ecu_nodes(G: nx.DiGraph) -> list:
     """
-    返回论文口径下的 ECU 节点。
 
     本项目拓扑中没有再单独拆出 ECU 类型，区域控制单元 ZCU 承担 ECU/区域
     控制器的角色，所以控制流的 ECU 源节点用 ZCU 集合表示。
+
     """
     return [n for n, d in G.nodes(data=True) if d.get('type') == 'ZCU']
 
@@ -189,7 +189,7 @@ def get_controller_nodes(G: nx.DiGraph) -> list:
     返回控制器节点集合。
 
     控制器包括 VCC 与六个 ZCU。控制类业务的目的节点必须落在这个集合内，
-    这样生成的数据流才符合“控制流发往控制器”的论文口径。
+
     """
     return [n for n, d in G.nodes(data=True) if d.get('type') in ('VCC', 'ZCU')]
 
@@ -206,11 +206,11 @@ def get_control_destinations(G: nx.DiGraph) -> list:
 
 def get_thesis_flow_nodes(G: nx.DiGraph) -> list:
     """
-    论文仿真允许作为普通业务流端点的节点集合。
 
-    旧代码只从 EndSystem 抽取源/目的节点；现在按导师确认口径允许 VCC 作为
+    允许 VCC 作为
     源/目的，并允许 ZCU 参与控制相关通信。具体控制流再由 flow_model 施加
     ECU/VCC -> 控制器 的方向约束。
+
     """
     nodes = [VCC] + get_end_systems(G) + get_ecu_nodes(G)
     return list(dict.fromkeys(nodes))

@@ -56,6 +56,17 @@ def test_chapter3_flow_generation_allows_vcc_and_constrains_control_flows():
     assert all(flow.src in control_sources for flow in control_flows)
     assert all(flow.dst in control_destinations for flow in control_flows)
     assert all(flow.size_bytes <= 64 for flow in control_flows)
+    assert all(flow.period_ms <= 20 for flow in control_flows)
+    assert all(flow.deadline_ms == 1.0 for flow in control_flows)
+
+    media_flows = [flow for flow in flows if flow.service_type in {"camera", "radar", "sensor"}]
+    assert media_flows
+    assert all(flow.deadline_ms <= flow.period_ms for flow in media_flows)
+    assert all(flow.period_ms <= 20 for flow in media_flows)
+
+    periodic_tt_flows = [flow for flow in flows if flow.service_type == "periodic_tt"]
+    assert periodic_tt_flows
+    assert all(flow.deadline_ms <= flow.period_ms for flow in periodic_tt_flows)
 
 
 def test_thesis_targets_have_original_values(tmp_path):

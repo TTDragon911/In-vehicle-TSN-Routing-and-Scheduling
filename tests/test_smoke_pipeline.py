@@ -136,6 +136,28 @@ def test_ch4_online_algorithms_smoke_train_and_infer():
         assert "inference_us" in result[event_flow["flow_id"]], name
 
 
+def test_ch4_dynamic_tt_flow_parameters_follow_thesis_ranges():
+    graph = build_invehicle_topology()
+    rng = np.random.default_rng(2026)
+    flows = [
+        generate_burst_tt_flow(i, get_end_systems(graph), rng, graph=graph)
+        for i in range(100)
+    ]
+
+    control_flows = [flow for flow in flows if flow.get("service_type") == "control"]
+    assert control_flows
+    assert all(flow["size_bytes"] <= 64 for flow in control_flows)
+    assert all(flow["period_us"] <= 20_000 for flow in control_flows)
+    assert all(flow["deadline_us"] == 1000 for flow in control_flows)
+
+    for flow in flows:
+        assert flow["type"] == "TT"
+        assert flow["deadline_us"] <= flow["period_us"]
+        if flow.get("service_type") in {"camera", "radar", "sensor"}:
+            assert flow["period_us"] <= 20_000
+            assert flow["size_bytes"] <= 1500
+
+
 def test_ch4_dynamic_events_use_7_to_3_tt_be_ratio_and_update_dep_matrix():
     graph = build_invehicle_topology()
     generator = EventGenerator(prob_tt=0.7, prob_be=0.3, prob_fail=0.0, seed=2026)

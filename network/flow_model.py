@@ -42,38 +42,45 @@ TC_TO_PRIORITY = {
 SERVICE_PROFILES = {
     "control": {
         "tc": TrafficClass.TC8,
-        "sizes": [64],
+        "sizes": [32, 48, 64],
         "periods_ms": [5, 10, 20],
-        "deadline_factor": 1.0,
+        "deadlines_ms": [1.0],
         "priority": 7,
     },
     "camera": {
         "tc": TrafficClass.TC7,
         "sizes": [500, 1000, 1500],
-        "periods_ms": [5, 10],
-        "deadline_factor": 1.0,
+        "periods_ms": [10, 20],
+        "deadlines_ms": [5.0, 10.0],
         "priority": 6,
     },
     "radar": {
         "tc": TrafficClass.TC7,
         "sizes": [250, 500],
         "periods_ms": [5, 10],
-        "deadline_factor": 1.0,
+        "deadlines_ms": [2.0, 5.0],
         "priority": 6,
     },
     "sensor": {
         "tc": TrafficClass.TC8,
-        "sizes": [64, 128],
+        "sizes": [64, 128, 250],
         "periods_ms": [5, 10, 20],
-        "deadline_factor": 1.0,
+        "deadlines_ms": [2.0, 5.0, 10.0],
         "priority": 7,
     },
-    "be": {
+    "periodic_tt": {
         "tc": TrafficClass.TC5,
         "sizes": [64, 128, 256, 512, 1000, 1500],
         "periods_ms": [20, 50, 100, 200],
-        "deadline_factor": 1.0,
+        "deadlines_ms": [10.0, 20.0, 50.0, 100.0],
         "priority": 5,
+    },
+    "be": {
+        "tc": TrafficClass.TC1,
+        "sizes": [64, 128, 256, 512, 1000, 1500],
+        "periods_ms": [],
+        "deadlines_ms": [],
+        "priority": 1,
     },
 }
 
@@ -153,6 +160,21 @@ def _weighted_choice(rng: random.Random, weights: dict) -> str:
     return rng.choices(labels, weights=values, k=1)[0]
 
 
+def _sample_period_deadline(rng: random.Random, prof: dict) -> tuple[float, float]:
+    """在业务类型允许范围内抽取周期和截止时间，并保证deadline不大于period。"""
+    period = float(rng.choice(prof["periods_ms"]))
+    deadline_choices = [
+        float(deadline)
+        for deadline in prof.get("deadlines_ms", [])
+        if float(deadline) <= period
+    ]
+    if deadline_choices:
+        deadline = float(rng.choice(deadline_choices))
+    else:
+        deadline = period * float(prof.get("deadline_factor", 1.0))
+    return period, min(deadline, period)
+
+
 def _pick_src_dst(service_type: str, all_nodes: List[int], rng: random.Random, graph=None):
     if graph is not None:
         from network.topology import (
@@ -213,7 +235,7 @@ def generate_random_flows(
             "radar": 0.25,
             "sensor": 0.15,
             "control": 0.15,
-            "be": 0.10,
+            "periodic_tt": 0.10,
         }
         traffic_kind = "TT"
         deadline_relax = 1.0
@@ -225,10 +247,10 @@ def generate_random_flows(
     flows: List[Flow] = []
     for i in range(n):
         service_type = _weighted_choice(rng, service_weights)
-        prof = SERVICE_PROFILES.get(service_type, SERVICE_PROFILES["be"])
+        prof = SERVICE_PROFILES.get(service_type, SERVICE_PROFILES["periodic_tt"])
         size = int(rng.choice(prof["sizes"]))
-        period = int(rng.choice(prof["periods_ms"]))
-        deadline = float(period) * float(prof.get("deadline_factor", deadline_relax))
+        period, deadline = _sample_period_deadline(rng, prof)
+        deadline = deadline * deadline_relax
         if traffic_kind == "TT":
             deadline = min(deadline, float(period))
         src, dst = _pick_src_dst(service_type, end_systems, rng, graph=graph)
@@ -245,7 +267,7 @@ def generate_random_flows(
                 traffic_kind=traffic_kind,
                 period_ms=float(period),
                 deadline_ms=float(deadline),
-                period_us=period * 1000,
+                period_us=int(period * 1000),
                 deadline_us=int(deadline * 1000),
             )
         )
@@ -279,9 +301,9 @@ def get_baseline_static_flows() -> List[Flow]:
                 service_type="control",
                 traffic_kind="TT",
                 period_ms=20.0,
-                deadline_ms=20.0,
+                deadline_ms=1.0,
                 period_us=20000,
-                deadline_us=20000,
+                deadline_us=1000,
             )
         )
     return flows
@@ -314,24 +336,33 @@ def _pick_dynamic_endpoint_pair(end_systems: List[int], rng, graph=None):
 
 def generate_burst_tt_flow(flow_id: int, end_systems: List[int], rng, graph=None) -> dict:
     """生成第四章动态 TT 流，保留周期、deadline 和优先级约束。"""
-    src, dst = _pick_dynamic_endpoint_pair(end_systems, rng, graph=graph)
     if rng.random() < 0.6:
-        size = 64
-        period_ms = int(rng.choice([5, 10, 20]))
-        priority = 7
+        service_type = "control"
+        prof = SERVICE_PROFILES["control"]
+        if graph is not None:
+            src, dst = _pick_src_dst(service_type, end_systems, rng, graph=graph)
+        else:
+            src, dst = _pick_dynamic_endpoint_pair(end_systems, rng, graph=graph)
     else:
-        size = int(rng.choice([250, 500, 1000, 1500]))
-        period_ms = int(rng.choice([5, 10]))
-        priority = 6
+        service_type = str(rng.choice(["camera", "radar", "sensor", "periodic_tt"]))
+        prof = SERVICE_PROFILES[service_type]
+        if graph is not None and service_type != "periodic_tt":
+            src, dst = _pick_src_dst(service_type, end_systems, rng, graph=graph)
+        else:
+            src, dst = _pick_dynamic_endpoint_pair(end_systems, rng, graph=graph)
+
+    size = int(rng.choice(prof["sizes"]))
+    period_ms, deadline_ms = _sample_period_deadline(rng, prof)
     return {
         "flow_id": flow_id,
         "type": "TT",
         "src": int(src),
         "dst": int(dst),
         "size_bytes": size,
-        "period_us": period_ms * 1000,
-        "deadline_us": period_ms * 1000,
-        "priority": priority,
+        "period_us": int(period_ms * 1000),
+        "deadline_us": int(deadline_ms * 1000),
+        "priority": int(prof.get("priority", 1)),
+        "service_type": service_type,
     }
 
 
