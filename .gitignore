@@ -2,10 +2,21 @@
 __pycache__/
 *.py[cod]
 *$py.class
+*.pyo
 
-# Test / coverage cache
+# Python build / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Test / coverage / lint cache
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
 .coverage
+.coverage.*
 coverage.xml
 htmlcov/
 
@@ -18,24 +29,50 @@ ENV/
 # IDE / editor files
 .idea/
 .vscode/
+*.iml
 *.swp
 *.swo
 *~
+.ipynb_checkpoints/
 
 # Experiment outputs
 experiments/results/
+experiments/**/results/
+reports/generated/
 
 # Generated datasets and derived matrices
 data/generated/
+data/**/generated/
+data/**/cache/
 
 # Local exports for OMNeT++ / external simulators
 omnet_exports/
 exports/
 
+# Local thesis/profile runtime overrides
+/thesis_profile.py
+
+# OMNeT++ / INET local build and simulation outputs
+/out/
+/results/
+**/out/
+simulations/results/
+**/simulations/results/
+*.sca
+*.vec
+*.vci
+*.elog
+*.anf
+*.oppbuildspec
+*.oppfeatures
+
 # Logs and temporary runtime files
 *.log
 *.tmp
 *.bak
+*.orig
+*.rej
+*.pid
 
 # OS files
 .DS_Store

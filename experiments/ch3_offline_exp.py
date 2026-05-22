@@ -8,7 +8,7 @@ Chapter 3实验：RACFP链流顺序调度 vs 直接调度对比
 
   直接基线 (无RACFP): 全量流一次性优化，满足约束即可
     IPSO / PSO / GSKA / IGWO ← 验证RACFP的贡献
-    LB-KPR+GA ← 补充论文复现对比（不同路由策略+GA调度）
+    LB-KPR+GA ← 补充对比算法（不同路由策略+GA调度）
 
 指标：调度成功率、平均E2E时延比率、目标函数值、运行时间
 

@@ -1,12 +1,6 @@
 """
 论文原始数据复现入口。
 
-这个脚本不重新运行随机仿真，而是把导师确认的论文原始图表数据导出为 CSV。
-用途是答辩、整理 Origin/MATLAB 作图数据、核对论文图 3-7/3-8/4-4/4-5/4-6/4-7。
-
-真实算法仿真仍使用：
-  python experiments/ch3_offline_exp.py
-  python experiments/ch4_online_exp.py
 """
 
 import os

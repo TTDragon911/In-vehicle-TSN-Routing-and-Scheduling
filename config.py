@@ -13,14 +13,14 @@
 """
 
 # ── 时延模型开关 ──────────────────────────────────────────────────
-PROC_DELAY_ENABLE = False   # False=论文模式（仅传输+偏移时延）；True=含交换机处理延迟
+PROC_DELAY_ENABLE = False   # False=仅传输+偏移时延；True=含交换机处理延迟
 PROP_DELAY_ENABLE = False   # False=论文模式；True=含传播延迟（车内<25ns，通常忽略）
 
 # ── 网络物理参数 ─────────────────────────────────────────────────
-BW_BACKBONE_BPS = 100_000_000      # 骨干链路带宽：100 Mbps（用于论文复现压力场景）
+BW_BACKBONE_BPS = 100_000_000      # 骨干链路带宽：100 Mbps
 BW_ACCESS_BPS   = 100_000_000      # 接入链路带宽：100 Mbps（SW→传感器/执行器）
 
-PROP_DELAY_US_PER_M     = 0.0      # 论文实验默认不计传播延迟；完整物理仿真可改为0.005
+PROP_DELAY_US_PER_M     = 0.0      # 实验默认不计传播延迟；完整物理仿真可改为0.005
 CABLE_LENGTH_BACKBONE_M = 5.0      # 保留物理参数；仅当PROP_DELAY_US_PER_M>0时参与传播延迟计算
 CABLE_LENGTH_ACCESS_M   = 1.0      # 保留物理参数；当前论文口径下传播延迟为0，不影响端到端时延
 
@@ -34,7 +34,7 @@ ETH_FCS_BYTES      = 0
 ETH_IFG_BYTES      = 0
 ETH_OVERHEAD_BYTES = ETH_HEADER_BYTES + VLAN_TAG_BYTES + ETH_FCS_BYTES + ETH_IFG_BYTES
 
-ETH_MIN_PAYLOAD = 0      # 论文中流大小已视为实际上线帧长，默认不再补最小帧或额外开销
+ETH_MIN_PAYLOAD = 0      # 流大小已视为实际上线帧长，默认不再补最小帧或额外开销
 ETH_MAX_PAYLOAD = 1500   # 标准MTU（bytes）
 
 # ── TSN协议参数 ──────────────────────────────────────────────────
@@ -51,7 +51,7 @@ OFFLINE_BANDWIDTH_BPS = BW_BACKBONE_BPS   # Ch3使用骨干链路带宽计算传
 
 # RACFP链流划分权重（论文式3-x）
 # W1+W2+W3 应归一化为1.0；优先级和帧大小各占40%，截止时间20%
-RACFP_LAMBDA = 0.5   # 链流合并阈值：相似度>0.5才合并为同一链流组
+RACFP_LAMBDA = 0.5   # 依赖关系密度控制参数λ，用于控制协作/顺序依赖候选流对的抽样比例
 RACFP_W1     = 0.4   # 优先级相似性权重（TT流优先级差异越小越倾向合并）
 RACFP_W2     = 0.4   # 帧大小相似性权重（传输时延接近的流合并后GCL冲突更少）
 RACFP_W3     = 0.2   # 截止时间相似性权重（截止时间差异影响调度紧迫度）
@@ -62,7 +62,7 @@ DELTA_COLLAB_MS = 0.1   # 协作流同步时窗（ms）；rel=2的流需在0.1ms
 # W_F最大（0.5）：优先提高调度成功率；W_P次之（0.3）：减少约束违反；W_D最小（0.2）：时延优化
 OBJ_W_PENALTY = 0.3   # 调度惩罚项权重（资源冲突+顺序约束+协作约束）
 OBJ_W_FAILURE = 0.5   # 调度失败率项权重；权重最大，确保算法首要目标是调度更多流
-OBJ_W_DELAY   = 0.2   # 端到端时延比项权重（成功流的delay/deadline均值）
+OBJ_W_DELAY   = 0.2   # 端到端时延比率权重（成功流的delay/deadline均值）
 
 # 元启发式算法公共参数
 # 函数评估总次数 FEs = epoch × pop_size = 30×100 = 3000次（各算法统一预算，保证对比公平）
@@ -144,7 +144,7 @@ CH4_DYNAMIC_TT_RATIO = 0.7
 CH4_DYNAMIC_BE_RATIO = 0.3
 
 # ── 实验规模配置 ─────────────────────────────────────────────────
-# 修改CH3_FLOW_SIZES后，data_generator.py的setup_all_datasets()和实验脚本会自动适配
+# data_generator.py的setup_all_datasets()和实验脚本会自动适配
 CH3_FLOW_SIZES = [50, 100, 150, 200, 250, 300]   # Ch3对比实验的流集规模梯度
 CH3_N_REPEAT   = 5                                # 重复次数；每次用不同seed生成dep_matrix
 

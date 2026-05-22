@@ -5,8 +5,9 @@ project.  It intentionally keeps the first closed loop simple:
 
 1. The NED network shows the 25-node in-vehicle topology used in the thesis.
 2. A C++ controller reads the exported Python CSV files.
-3. The controller injects packets at their source nodes; the nodes forward
-   packets hop by hop according to the exported routes.
+3. The controller injects packets at their source nodes; the nodes enqueue
+   packets per output port and priority, then transmit them when the exported
+   GCL windows allow the next hop.
 
 The real INET queue/gate model can then be added on top of the same input
 files.  Keeping this first step small makes it much easier to debug whether
@@ -58,6 +59,8 @@ TSN_REPLAY_NODE_H = """#ifndef __VEHICLETSNREPLAY_TSNREPLAYNODE_H
 
 #include <omnetpp.h>
 
+#include <array>
+#include <deque>
 #include <map>
 #include <set>
 #include <vector>
@@ -78,6 +81,7 @@ class TsnReplayNode : public cSimpleModule
         int dst = -1;
         long sizeBytes = 0;
         double deadlineUs = 0.0;
+        int priority = 0;
     };
 
     struct GclWindow {
@@ -86,6 +90,14 @@ class TsnReplayNode : public cSimpleModule
         int dst = -1;
         double startUs = 0.0;
         double endUs = 0.0;
+    };
+
+    struct PortQueueState {
+        int gateIndex = -1;
+        int neighborNodeId = -1;
+        bool busy = false;
+        cMessage *wakeup = nullptr;
+        std::array<std::deque<cPacket *>, 8> queues;
     };
 
     static void resetReplayState();
@@ -104,6 +116,9 @@ class TsnReplayNode : public cSimpleModule
     static int getGclMissPackets();
     static int getGclExpiredPackets();
     static double getGclAvgWaitUs();
+    static double getAvgQueueDelayUs();
+    static double getMaxQueueDelayUs();
+    static double getAvgTransmissionDelayUs();
     static double getAvgE2eDelayUs();
     static double getMaxE2eDelayUs();
 
@@ -115,14 +130,21 @@ class TsnReplayNode : public cSimpleModule
   private:
     int nodeId = -1;
     std::map<int, int> gateIndexByNeighbor;
+    std::map<int, PortQueueState> portStateByGateIndex;
     cOutVector e2eDelayVector;
 
     void buildNeighborGateMap();
-    void forwardPacket(cPacket *packet);
+    void enqueuePacket(cPacket *packet);
+    void tryTransmitFromPort(int gateIndex);
+    bool popNextEligiblePacket(PortQueueState& port, cPacket *&packet);
+    void schedulePortWakeup(int gateIndex, simtime_t when);
+    void dropPacket(cPacket *packet, int& counter, const char *reason);
     bool deliverIfArrived(cPacket *packet);
     int currentHopIndex(cPacket *packet) const;
     void setCurrentHopIndex(cPacket *packet, int value) const;
-    bool waitForGclWindowOrDrop(cPacket *packet, int flowId, int src, int dst);
+    int queueIndexFromPriority(int priority) const;
+    simtime_t nextGclOpenTime(cPacket *packet, int flowId, int src, int dst) const;
+    bool isGclOpen(cPacket *packet, int flowId, int src, int dst) const;
 };
 
 #endif
@@ -150,7 +172,12 @@ namespace {
     int g_gclWaitedPackets = 0;
     int g_gclMissPackets = 0;
     int g_gclExpiredPackets = 0;
+    int g_queuedPackets = 0;
+    int g_sentPackets = 0;
     double g_gclTotalWaitUs = 0.0;
+    double g_totalQueueDelayUs = 0.0;
+    double g_maxQueueDelayUs = 0.0;
+    double g_totalTransmissionDelayUs = 0.0;
     double g_sumE2eDelayUs = 0.0;
     double g_maxE2eDelayUs = 0.0;
 
@@ -176,7 +203,12 @@ void TsnReplayNode::resetReplayState()
     g_gclWaitedPackets = 0;
     g_gclMissPackets = 0;
     g_gclExpiredPackets = 0;
+    g_queuedPackets = 0;
+    g_sentPackets = 0;
     g_gclTotalWaitUs = 0.0;
+    g_totalQueueDelayUs = 0.0;
+    g_maxQueueDelayUs = 0.0;
+    g_totalTransmissionDelayUs = 0.0;
     g_sumE2eDelayUs = 0.0;
     g_maxE2eDelayUs = 0.0;
 }
@@ -263,6 +295,27 @@ double TsnReplayNode::getGclAvgWaitUs()
     return g_gclTotalWaitUs / static_cast<double>(g_gclWaitedPackets);
 }
 
+double TsnReplayNode::getAvgQueueDelayUs()
+{
+    if (g_sentPackets == 0) {
+        return 0.0;
+    }
+    return g_totalQueueDelayUs / static_cast<double>(g_sentPackets);
+}
+
+double TsnReplayNode::getMaxQueueDelayUs()
+{
+    return g_maxQueueDelayUs;
+}
+
+double TsnReplayNode::getAvgTransmissionDelayUs()
+{
+    if (g_sentPackets == 0) {
+        return 0.0;
+    }
+    return g_totalTransmissionDelayUs / static_cast<double>(g_sentPackets);
+}
+
 double TsnReplayNode::getAvgE2eDelayUs()
 {
     if (g_deliveredFlowIds.empty()) {
@@ -291,6 +344,7 @@ void TsnReplayNode::initialize()
 void TsnReplayNode::buildNeighborGateMap()
 {
     gateIndexByNeighbor.clear();
+    portStateByGateIndex.clear();
     const int ethGateSize = this->gateSize("ethg");
     for (int i = 0; i < ethGateSize; i++) {
         cGate *outGate = gate("ethg$o", i);
@@ -303,7 +357,16 @@ void TsnReplayNode::buildNeighborGateMap()
         if (neighbor == nullptr || !neighbor->hasPar("nodeId")) {
             continue;
         }
-        gateIndexByNeighbor[neighbor->par("nodeId").intValue()] = i;
+
+        const int neighborId = neighbor->par("nodeId").intValue();
+        gateIndexByNeighbor[neighborId] = i;
+
+        PortQueueState state;
+        state.gateIndex = i;
+        state.neighborNodeId = neighborId;
+        state.wakeup = new cMessage(("port-" + std::to_string(nodeId) + "-" + std::to_string(neighborId) + "-scheduler").c_str());
+        state.wakeup->addPar("portIndex") = i;
+        portStateByGateIndex[i] = state;
     }
 }
 
@@ -325,27 +388,53 @@ void TsnReplayNode::setCurrentHopIndex(cPacket *packet, int value) const
     }
 }
 
+int TsnReplayNode::queueIndexFromPriority(int priority) const
+{
+    if (priority < 0) {
+        return 0;
+    }
+    if (priority > 7) {
+        return 7;
+    }
+    return priority;
+}
+
 void TsnReplayNode::handleMessage(cMessage *msg)
 {
-    cPacket *packet = check_and_cast<cPacket *>(msg);
+    if (msg->isSelfMessage()) {
+        const int gateIndex = msg->hasPar("portIndex") ? static_cast<int>(msg->par("portIndex").longValue()) : -1;
+        auto portIt = portStateByGateIndex.find(gateIndex);
+        if (portIt != portStateByGateIndex.end()) {
+            portIt->second.busy = false;
+            tryTransmitFromPort(gateIndex);
+        }
+        return;
+    }
 
+    cPacket *packet = check_and_cast<cPacket *>(msg);
     if (deliverIfArrived(packet)) {
         return;
     }
 
-    forwardPacket(packet);
+    enqueuePacket(packet);
 }
 
-void TsnReplayNode::forwardPacket(cPacket *packet)
+void TsnReplayNode::dropPacket(cPacket *packet, int& counter, const char *reason)
+{
+    const int flowId = packet->hasPar("flowId") ? static_cast<int>(packet->par("flowId").longValue()) : -1;
+    g_droppedPackets++;
+    counter++;
+    recordScalar(("drop." + std::string(reason) + ".flow" + std::to_string(flowId)).c_str(), 1.0);
+    delete packet;
+}
+
+void TsnReplayNode::enqueuePacket(cPacket *packet)
 {
     const int flowId = static_cast<int>(packet->par("flowId").longValue());
     auto routeIt = g_routes.find(flowId);
     if (routeIt == g_routes.end()) {
         EV_WARN << "Missing route for flow=" << flowId << "\\n";
-        g_droppedPackets++;
-        g_missingRouteDrops++;
-        recordScalar(("drop.missingRoute.flow" + std::to_string(flowId)).c_str(), 1.0);
-        delete packet;
+        dropPacket(packet, g_missingRouteDrops, "missingRoute");
         return;
     }
 
@@ -353,10 +442,7 @@ void TsnReplayNode::forwardPacket(cPacket *packet)
     int hopIndex = currentHopIndex(packet);
     if (hopIndex < 0 || hopIndex >= static_cast<int>(hops.size())) {
         EV_WARN << "Invalid hop index for flow=" << flowId << " hop=" << hopIndex << "\\n";
-        g_droppedPackets++;
-        g_invalidHopDrops++;
-        recordScalar(("drop.invalidHop.flow" + std::to_string(flowId)).c_str(), hopIndex);
-        delete packet;
+        dropPacket(packet, g_invalidHopDrops, "invalidHop");
         return;
     }
 
@@ -365,10 +451,7 @@ void TsnReplayNode::forwardPacket(cPacket *packet)
         EV_WARN << "Route mismatch for flow=" << flowId
                 << ": packet at node=" << nodeId
                 << " but route expects src=" << hop.src << "\\n";
-        g_droppedPackets++;
-        g_routeMismatchDrops++;
-        recordScalar(("drop.routeMismatch.flow" + std::to_string(flowId)).c_str(), nodeId);
-        delete packet;
+        dropPacket(packet, g_routeMismatchDrops, "routeMismatch");
         return;
     }
 
@@ -376,41 +459,32 @@ void TsnReplayNode::forwardPacket(cPacket *packet)
     if (gateIt == gateIndexByNeighbor.end()) {
         EV_WARN << "No gate from node=" << nodeId << " to next hop=" << hop.dst
                 << " for flow=" << flowId << "\\n";
-        g_droppedPackets++;
-        g_noGateDrops++;
-        recordScalar(("drop.noGate.flow" + std::to_string(flowId)).c_str(), nodeId * 1000 + hop.dst);
-        delete packet;
+        dropPacket(packet, g_noGateDrops, "noGate");
         return;
     }
 
-    if (!waitForGclWindowOrDrop(packet, flowId, hop.src, hop.dst)) {
-        return;
+    const int priority = packet->hasPar("priority")
+        ? static_cast<int>(packet->par("priority").longValue())
+        : (g_flows.count(flowId) ? g_flows[flowId].priority : 0);
+    const int queueIndex = queueIndexFromPriority(priority);
+    const double nowUs = static_cast<double>(simTime().inUnit(SIMTIME_US));
+    if (!packet->hasPar("queuedAtUs")) {
+        packet->addPar("queuedAtUs") = nowUs;
+    }
+    else {
+        packet->par("queuedAtUs") = nowUs;
     }
 
-    cGate *outGate = gate("ethg$o", gateIt->second);
-    cChannel *channel = outGate->getTransmissionChannel();
-    if (channel != nullptr && channel->isTransmissionChannel()) {
-        const simtime_t finishTime = channel->getTransmissionFinishTime();
-        if (finishTime > simTime()) {
-            scheduleAt(finishTime, packet);
-            return;
-        }
-    }
-
-    setCurrentHopIndex(packet, hopIndex + 1);
-    send(packet, outGate);
+    portStateByGateIndex[gateIt->second].queues[queueIndex].push_back(packet);
+    g_queuedPackets++;
+    tryTransmitFromPort(gateIt->second);
 }
 
-bool TsnReplayNode::waitForGclWindowOrDrop(cPacket *packet, int flowId, int src, int dst)
+bool TsnReplayNode::isGclOpen(cPacket *packet, int flowId, int src, int dst) const
 {
     const auto key = gclKey(flowId, src, dst);
     auto windowsIt = g_gclWindows.find(key);
     if (windowsIt == g_gclWindows.end() || windowsIt->second.empty()) {
-        EV_WARN << "GCL miss for flow=" << flowId << " link=" << src << "->" << dst << "\\n";
-        g_droppedPackets++;
-        g_gclMissPackets++;
-        recordScalar(("drop.gclMiss.flow" + std::to_string(flowId)).c_str(), src * 1000 + dst);
-        delete packet;
         return false;
     }
 
@@ -418,29 +492,158 @@ bool TsnReplayNode::waitForGclWindowOrDrop(cPacket *packet, int flowId, int src,
     for (const auto& window : windowsIt->second) {
         const simtime_t start = SimTime(window.startUs, SIMTIME_US);
         const simtime_t end = SimTime(window.endUs, SIMTIME_US);
-
         if (now >= start && now <= end) {
-            g_gclMatchedPackets++;
             return true;
         }
-        if (now < start) {
-            const double waitUs = (start - now).inUnit(SIMTIME_US);
-            g_gclWaitedPackets++;
-            g_gclTotalWaitUs += waitUs;
-            scheduleAt(start, packet);
-            return false;
-        }
+    }
+    return false;
+}
+
+simtime_t TsnReplayNode::nextGclOpenTime(cPacket *packet, int flowId, int src, int dst) const
+{
+    const auto key = gclKey(flowId, src, dst);
+    auto windowsIt = g_gclWindows.find(key);
+    if (windowsIt == g_gclWindows.end() || windowsIt->second.empty()) {
+        return SimTime(-1, SIMTIME_US);
     }
 
-    const double nowUs = now.inUnit(SIMTIME_US);
-    EV_WARN << "No future GCL window for flow=" << flowId
-            << " link=" << src << "->" << dst
-            << " nowUs=" << nowUs << "\\n";
-    g_droppedPackets++;
-    g_gclExpiredPackets++;
-    recordScalar(("drop.gclExpired.flow" + std::to_string(flowId)).c_str(), src * 1000 + dst);
-    delete packet;
+    const simtime_t now = simTime();
+    for (const auto& window : windowsIt->second) {
+        const simtime_t start = SimTime(window.startUs, SIMTIME_US);
+        const simtime_t end = SimTime(window.endUs, SIMTIME_US);
+        if (now >= start && now <= end) {
+            return now;
+        }
+        if (now < start) {
+            return start;
+        }
+    }
+    return SimTime(-1, SIMTIME_US);
+}
+
+bool TsnReplayNode::popNextEligiblePacket(PortQueueState& port, cPacket *&packet)
+{
+    packet = nullptr;
+    bool hasFutureWindow = false;
+    simtime_t earliestFuture = SIMTIME_ZERO;
+
+    for (int queueIndex = 7; queueIndex >= 0; queueIndex--) {
+        auto& queue = port.queues[queueIndex];
+        if (queue.empty()) {
+            continue;
+        }
+
+        cPacket *candidate = queue.front();
+        const int flowId = static_cast<int>(candidate->par("flowId").longValue());
+        const int hopIndex = currentHopIndex(candidate);
+        const auto& hops = g_routes[flowId];
+        const Hop& hop = hops[hopIndex];
+        const simtime_t openTime = nextGclOpenTime(candidate, flowId, hop.src, hop.dst);
+
+        if (openTime == simTime() || isGclOpen(candidate, flowId, hop.src, hop.dst)) {
+            queue.pop_front();
+            const double nowUs = static_cast<double>(simTime().inUnit(SIMTIME_US));
+            const double queuedAtUs = candidate->hasPar("queuedAtUs") ? candidate->par("queuedAtUs").doubleValue() : nowUs;
+            const double queueDelayUs = nowUs - queuedAtUs;
+            g_totalQueueDelayUs += queueDelayUs;
+            g_maxQueueDelayUs = std::max(g_maxQueueDelayUs, queueDelayUs);
+            g_gclMatchedPackets++;
+            packet = candidate;
+            return true;
+        }
+
+        if (openTime >= SIMTIME_ZERO) {
+            if (!hasFutureWindow || openTime < earliestFuture) {
+                earliestFuture = openTime;
+            }
+            hasFutureWindow = true;
+            continue;
+        }
+
+        const auto key = gclKey(flowId, hop.src, hop.dst);
+        queue.pop_front();
+        if (g_gclWindows.find(key) == g_gclWindows.end()) {
+            EV_WARN << "GCL miss for flow=" << flowId << " link=" << hop.src << "->" << hop.dst << "\\n";
+            dropPacket(candidate, g_gclMissPackets, "gclMiss");
+        }
+        else {
+            EV_WARN << "No future GCL window for flow=" << flowId
+                    << " link=" << hop.src << "->" << hop.dst << "\\n";
+            dropPacket(candidate, g_gclExpiredPackets, "gclExpired");
+        }
+        queueIndex++;
+    }
+
+    if (hasFutureWindow) {
+        const double waitUs = (earliestFuture - simTime()).inUnit(SIMTIME_US);
+        if (waitUs > 0.0) {
+            g_gclWaitedPackets++;
+            g_gclTotalWaitUs += waitUs;
+        }
+        schedulePortWakeup(port.gateIndex, earliestFuture);
+    }
+
     return false;
+}
+
+void TsnReplayNode::schedulePortWakeup(int gateIndex, simtime_t when)
+{
+    auto portIt = portStateByGateIndex.find(gateIndex);
+    if (portIt == portStateByGateIndex.end() || portIt->second.wakeup == nullptr) {
+        return;
+    }
+
+    cMessage *wakeup = portIt->second.wakeup;
+    if (wakeup->isScheduled()) {
+        if (wakeup->getArrivalTime() <= when) {
+            return;
+        }
+        cancelEvent(wakeup);
+    }
+    scheduleAt(when, wakeup);
+}
+
+void TsnReplayNode::tryTransmitFromPort(int gateIndex)
+{
+    auto portIt = portStateByGateIndex.find(gateIndex);
+    if (portIt == portStateByGateIndex.end()) {
+        return;
+    }
+
+    PortQueueState& port = portIt->second;
+    if (port.busy) {
+        return;
+    }
+
+    cPacket *packet = nullptr;
+    if (!popNextEligiblePacket(port, packet) || packet == nullptr) {
+        return;
+    }
+
+    const int flowId = static_cast<int>(packet->par("flowId").longValue());
+    const int hopIndex = currentHopIndex(packet);
+    const auto& hops = g_routes[flowId];
+    const Hop& hop = hops[hopIndex];
+    cGate *outGate = gate("ethg$o", gateIndex);
+
+    setCurrentHopIndex(packet, hopIndex + 1);
+    port.busy = true;
+    send(packet, outGate);
+    g_sentPackets++;
+
+    simtime_t finishTime = simTime();
+    cChannel *channel = outGate->getTransmissionChannel();
+    if (channel != nullptr && channel->isTransmissionChannel()) {
+        finishTime = channel->getTransmissionFinishTime();
+    }
+
+    const double txDelayUs = std::max(0.0, static_cast<double>((finishTime - simTime()).inUnit(SIMTIME_US)));
+    g_totalTransmissionDelayUs += txDelayUs;
+    EV_INFO << "Sent flow=" << flowId
+            << " hop=" << hop.src << "->" << hop.dst
+            << " txDelayUs=" << txDelayUs << "\\n";
+
+    schedulePortWakeup(gateIndex, finishTime);
 }
 
 bool TsnReplayNode::deliverIfArrived(cPacket *packet)
@@ -489,13 +692,32 @@ void TsnReplayNode::finish()
         recordScalar("dropInvalidHop", getInvalidHopDrops());
         recordScalar("dropRouteMismatch", getRouteMismatchDrops());
         recordScalar("dropNoGate", getNoGateDrops());
+        recordScalar("queuedPackets", g_queuedPackets);
+        recordScalar("sentPackets", g_sentPackets);
         recordScalar("gclMatchedPackets", getGclMatchedPackets());
         recordScalar("gclWaitedPackets", getGclWaitedPackets());
         recordScalar("gclMissPackets", getGclMissPackets());
         recordScalar("gclExpiredPackets", getGclExpiredPackets());
         recordScalar("gclAvgWaitUs", getGclAvgWaitUs());
+        recordScalar("avgQueueDelayUs", getAvgQueueDelayUs());
+        recordScalar("maxQueueDelayUs", getMaxQueueDelayUs());
+        recordScalar("avgTransmissionDelayUs", getAvgTransmissionDelayUs());
         recordScalar("realAvgE2eDelayUs", getAvgE2eDelayUs());
         recordScalar("realMaxE2eDelayUs", getMaxE2eDelayUs());
+    }
+
+    for (auto& item : portStateByGateIndex) {
+        PortQueueState& port = item.second;
+        if (port.wakeup != nullptr) {
+            cancelAndDelete(port.wakeup);
+            port.wakeup = nullptr;
+        }
+        for (auto& queue : port.queues) {
+            while (!queue.empty()) {
+                delete queue.front();
+                queue.pop_front();
+            }
+        }
     }
 }
 """
@@ -516,7 +738,7 @@ simple CsvReplayController
         string flowsFile;
         string routesFile;
         string gclFile;
-        double linkRateBps = default(100000000);  // 与论文当前配置保持一致：100 Mbps
+        double linkRateBps = default(100000000);  // 100 Mbps, matching the Chapter 3 GCL export
         bool verbose = default(true);
         @display("i=block/control");
 }
@@ -686,7 +908,9 @@ class CsvReplayController : public cSimpleModule
     std::map<int, std::vector<RouteHop>> routes;
     std::vector<GclWindow> gclWindows;
     std::map<int, cModule *> nodeById;
-    cMessage *startReplayMsg = nullptr;
+    std::map<int, cMessage *> injectionMsgs;
+    int injectedReplayPackets = 0;
+    int missingSourcePackets = 0;
 
   protected:
     void initialize() override;
@@ -700,7 +924,9 @@ class CsvReplayController : public cSimpleModule
     void loadRoutes(const std::string& path);
     void loadGclSummary(const std::string& path);
     void registerReplayTables();
-    void injectReplayPackets();
+    double findFirstHopReleaseTimeUs(int flowId) const;
+    void scheduleFlowInjections();
+    void injectOneReplayPacket(int flowId);
     static std::vector<std::string> splitCsvLine(const std::string& line);
 };
 
@@ -751,9 +977,7 @@ void CsvReplayController::initialize()
     loadRoutes(resolvePath(par("routesFile").stringValue()));
     loadGclSummary(resolvePath(par("gclFile").stringValue()));
     registerReplayTables();
-
-    startReplayMsg = new cMessage("start-real-packet-replay");
-    scheduleAt(simTime(), startReplayMsg);
+    scheduleFlowInjections();
 }
 
 void CsvReplayController::discoverNodes()
@@ -903,6 +1127,7 @@ void CsvReplayController::registerReplayTables()
         meta.dst = flow.dst;
         meta.sizeBytes = flow.sizeBytes;
         meta.deadlineUs = flow.deadlineUs;
+        meta.priority = flow.priority;
         TsnReplayNode::registerFlow(meta);
     }
 
@@ -928,52 +1153,111 @@ void CsvReplayController::registerReplayTables()
     }
 }
 
-void CsvReplayController::injectReplayPackets()
+double CsvReplayController::findFirstHopReleaseTimeUs(int flowId) const
 {
-    int injected = 0;
-    int missingSource = 0;
+    auto routeIt = routes.find(flowId);
+    if (routeIt == routes.end() || routeIt->second.empty()) {
+        return 0.0;
+    }
+
+    const RouteHop& firstHop = routeIt->second.front();
+    bool found = false;
+    double releaseUs = 0.0;
+    for (const GclWindow& window : gclWindows) {
+        if (window.flowId != flowId || window.src != firstHop.src || window.dst != firstHop.dst) {
+            continue;
+        }
+        if (!found || window.startUs < releaseUs) {
+            releaseUs = window.startUs;
+            found = true;
+        }
+    }
+
+    return found ? releaseUs : 0.0;
+}
+
+void CsvReplayController::scheduleFlowInjections()
+{
+    int scheduled = 0;
+    missingSourcePackets = 0;
 
     for (const auto& item : flows) {
         const FlowInfo& flow = item.second;
-        auto nodeIt = nodeById.find(flow.src);
-        if (nodeIt == nodeById.end()) {
+        if (nodeById.find(flow.src) == nodeById.end()) {
             EV_WARN << "Missing source node for flow=" << flow.flowId << " src=" << flow.src << "\\n";
-            missingSource++;
+            missingSourcePackets++;
             continue;
         }
 
-        cModule *source = nodeIt->second;
-        cGate *replayIn = source->gate("replayIn");
-        if (replayIn == nullptr) {
-            throw cRuntimeError("Source node %d has no replayIn gate", flow.src);
+        double releaseUs = findFirstHopReleaseTimeUs(flow.flowId);
+        if (releaseUs < 0.0) {
+            releaseUs = 0.0;
         }
 
-        cPacket *packet = new cPacket(("flow-" + std::to_string(flow.flowId)).c_str());
-        packet->setBitLength(flow.sizeBytes * 8);
-        packet->addPar("flowId") = flow.flowId;
-        packet->addPar("src") = flow.src;
-        packet->addPar("dst") = flow.dst;
-        packet->addPar("sizeBytes") = flow.sizeBytes;
-        packet->addPar("deadlineUs") = flow.deadlineUs;
-        packet->addPar("hopIndex") = 0;
-
-        sendDirect(packet, replayIn);
-        injected++;
+        cMessage *injectMsg = new cMessage(("inject-flow-" + std::to_string(flow.flowId)).c_str());
+        injectMsg->addPar("flowId") = flow.flowId;
+        injectMsg->addPar("releaseUs") = releaseUs;
+        injectionMsgs[flow.flowId] = injectMsg;
+        scheduleAt(SimTime(releaseUs, SIMTIME_US), injectMsg);
+        scheduled++;
     }
 
     if (par("verbose").boolValue()) {
-        EV_INFO << "Injected " << injected << " real replay packets, missingSource="
-                << missingSource << "\\n";
+        EV_INFO << "Scheduled " << scheduled
+                << " replay packet injections from first-hop GCL windows, missingSource="
+                << missingSourcePackets << "\\n";
     }
-    recordScalar("injectedReplayPackets", injected);
-    recordScalar("missingSourcePackets", missingSource);
+    recordScalar("scheduledInjectionPackets", scheduled);
+    recordScalar("missingSourcePackets", missingSourcePackets);
+}
+
+void CsvReplayController::injectOneReplayPacket(int flowId)
+{
+    auto flowIt = flows.find(flowId);
+    if (flowIt == flows.end()) {
+        EV_WARN << "Injection message references unknown flow=" << flowId << "\\n";
+        return;
+    }
+
+    const FlowInfo& flow = flowIt->second;
+    auto nodeIt = nodeById.find(flow.src);
+    if (nodeIt == nodeById.end()) {
+        EV_WARN << "Missing source node for flow=" << flow.flowId << " src=" << flow.src << "\\n";
+        missingSourcePackets++;
+        return;
+    }
+
+    cModule *source = nodeIt->second;
+    cGate *replayIn = source->gate("replayIn");
+    if (replayIn == nullptr) {
+        throw cRuntimeError("Source node %d has no replayIn gate", flow.src);
+    }
+
+    cPacket *packet = new cPacket(("flow-" + std::to_string(flow.flowId)).c_str());
+    packet->setBitLength(flow.sizeBytes * 8);
+    packet->addPar("flowId") = flow.flowId;
+    packet->addPar("src") = flow.src;
+    packet->addPar("dst") = flow.dst;
+    packet->addPar("sizeBytes") = flow.sizeBytes;
+    packet->addPar("deadlineUs") = flow.deadlineUs;
+    packet->addPar("priority") = flow.priority;
+    packet->addPar("hopIndex") = 0;
+
+    sendDirect(packet, replayIn);
+    injectedReplayPackets++;
+
+    if (par("verbose").boolValue()) {
+        EV_INFO << "Injected flow=" << flow.flowId
+                << " at first-hop GCL release time " << simTime() << "\\n";
+    }
 }
 
 void CsvReplayController::handleMessage(cMessage *msg)
 {
-    if (msg == startReplayMsg) {
-        startReplayMsg = nullptr;
-        injectReplayPackets();
+    if (msg->hasPar("flowId")) {
+        const int flowId = static_cast<int>(msg->par("flowId").longValue());
+        injectionMsgs.erase(flowId);
+        injectOneReplayPacket(flowId);
         delete msg;
         return;
     }
@@ -983,10 +1267,10 @@ void CsvReplayController::handleMessage(cMessage *msg)
 
 void CsvReplayController::finish()
 {
-    if (startReplayMsg != nullptr) {
-        cancelAndDelete(startReplayMsg);
-        startReplayMsg = nullptr;
+    for (auto& item : injectionMsgs) {
+        cancelAndDelete(item.second);
     }
+    injectionMsgs.clear();
 
     int scheduled = 0;
     int missingRoutes = 0;
@@ -1002,6 +1286,7 @@ void CsvReplayController::finish()
 
     recordScalar("scheduledFlows", static_cast<double>(scheduled));
     recordScalar("missingRouteFlows", static_cast<double>(missingRoutes));
+    recordScalar("injectedReplayPackets", injectedReplayPackets);
     recordScalar("realDeliveredFlows", TsnReplayNode::getDeliveredFlows());
     recordScalar("realDroppedPackets", TsnReplayNode::getDroppedFlows());
     recordScalar("realDeadlineOkFlows", TsnReplayNode::getDeadlineOkFlows());
@@ -1014,6 +1299,9 @@ void CsvReplayController::finish()
     recordScalar("gclMissPackets", TsnReplayNode::getGclMissPackets());
     recordScalar("gclExpiredPackets", TsnReplayNode::getGclExpiredPackets());
     recordScalar("gclAvgWaitUs", TsnReplayNode::getGclAvgWaitUs());
+    recordScalar("avgQueueDelayUs", TsnReplayNode::getAvgQueueDelayUs());
+    recordScalar("maxQueueDelayUs", TsnReplayNode::getMaxQueueDelayUs());
+    recordScalar("avgTransmissionDelayUs", TsnReplayNode::getAvgTransmissionDelayUs());
     recordScalar("realAvgE2eDelayUs", TsnReplayNode::getAvgE2eDelayUs());
     recordScalar("realMaxE2eDelayUs", TsnReplayNode::getMaxE2eDelayUs());
 }
@@ -1044,20 +1332,25 @@ sim-time-limit = 0s
 
 README = """# VehicleTSNReplay
 
-This OMNeT++ project is the minimal replay bridge for the thesis TSN
-experiments.
+This OMNeT++ project is a lightweight event-level TSN validation model for the
+thesis experiments.
 
 Current closed loop:
 
 1. Python Chapter 3 exports `input/flows.csv`, `input/routes.csv`, `input/gcl.csv`.
 2. `VehicleTsnReplay.ned` shows the 25-node in-vehicle topology.
-3. `CsvReplayController` reads the CSV files and performs a first logical replay.
-4. OMNeT++ records scalar/vector delay statistics under `results/`.
+3. `CsvReplayController` reads the CSV files and injects one replay packet per
+   scheduled flow.
+4. `TsnReplayNode` performs hop-by-hop forwarding with per-output-port priority
+   queues, GCL-controlled dequeue, datarate-channel transmission delay, and
+   scalar/vector statistics.
+5. OMNeT++ records delivery, deadline, GCL, queueing, transmission, and
+   end-to-end delay statistics under `results/`.
 
-The first version intentionally does not yet implement the full INET TSN
-queue/gate model.  It validates that OMNeT++ can load the same flows, routes,
-GCL rows, and topology used by the Python experiment.  The next step is to
-replace the logical replay with per-link forwarding and GCL gate checks.
+This is still intentionally lighter than a full INET IEEE 802.1Qbv protocol
+stack.  Its purpose is to validate that the thesis routes and GCL windows are
+executable in an OMNeT++ discrete-event network model with explicit packet,
+queue, gate, and link-timing behavior.
 """
 
 
