@@ -16,12 +16,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 from network.tsn_protocol import calc_transmission_us
 from config import BW_BACKBONE_BPS, DELTA_COLLAB_US, PHI_FIXED, K_PATHS
+from scheduling.online.time_offset import offset_index_to_us
 
 NEG_INF = -1e9
 
 
-def check_sequence_constraint(fi_end_us: float, fj_start_us: float,
-                               dep_val: int) -> bool:
+def check_sequence_constraint(fi_start_us: float, fi_end_us: float,
+                              fj_start_us: float, fj_end_us: float,
+                              dep_val: int) -> bool:
     """
     顺序约束检验（论文式3-9）
     dep=1 : fi必须在fj开始前完成（fi_end ≤ fj_start）
@@ -29,6 +31,8 @@ def check_sequence_constraint(fi_end_us: float, fj_start_us: float,
     """
     if dep_val == 1:
         return fi_end_us <= fj_start_us
+    if dep_val == -1:
+        return fi_start_us >= fj_end_us
     return True
 
 
@@ -57,7 +61,7 @@ def generate_mask(
     DA-Mask掩码生成（算法4-1）。
 
     动作空间 A = {(k, delta): k∈[0,K), delta∈[0,phi_i)}
-    phi_i = min(period_us, PHI_FIXED)（时隙偏移候选数）
+    phi_i = PHI_FIXED（周期内离散候选数，delta_idx 映射为实际微秒偏移）
 
     Returns:
         mask : ndarray shape (K, phi_i)，0=合法，NEG_INF=非法
@@ -86,7 +90,8 @@ def generate_mask(
         for delta in range(phi_i):
             # ── 第二类：资源冲突 ────────────────────────────────
             conflict = False
-            cur_us   = float(delta)
+            fi_start_us = offset_index_to_us(flow_i, delta, phi_i)
+            cur_us = fi_start_us
             for e_idx in range(len(path) - 1):
                 edge = (path[e_idx], path[e_idx + 1])
                 bw   = G[path[e_idx]][path[e_idx + 1]].get(
@@ -124,7 +129,8 @@ def generate_mask(
 
                     if dep_val in (1, -1):
                         if not check_sequence_constraint(
-                                fi_end_us, fj_start_us, dep_val):
+                                fi_start_us, fi_end_us,
+                                fj_start_us, fj_end_us, dep_val):
                             dep_violated = True
                             break
                     elif dep_val == 2:

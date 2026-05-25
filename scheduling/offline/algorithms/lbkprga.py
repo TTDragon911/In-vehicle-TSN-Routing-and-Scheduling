@@ -46,7 +46,7 @@ class LBKPRGAScheduler(BaseOfflineScheduler):
 
     def __init__(self, flows_df=None, G=None,
                  rel_mat=None, flow_index=None, lcm_ms=None,
-                 seed=42, K=3, **kwargs):
+                 seed=42, K=3, initial_link_schedule=None, **kwargs):
         params = {**_GA_PARAMS, **kwargs}
         super().__init__(name='LB-KPR+GA', **params)
         self.flows_df   = flows_df
@@ -55,6 +55,7 @@ class LBKPRGAScheduler(BaseOfflineScheduler):
         self.flow_index = flow_index
         self.lcm_ms     = lcm_ms
         self.K          = K
+        self.initial_link_schedule = initial_link_schedule
         self._modified_flows_df = None
 
     # ── Stage 1: LB-KPR路由 ──────────────────────────────────────
@@ -166,8 +167,10 @@ class LBKPRGAScheduler(BaseOfflineScheduler):
                           for idx, row in self._modified_flows_df.iterrows()}
         obj_fn = make_objective_function(
             self._modified_flows_df, self.rel_mat,
-            new_flow_index, self.lcm_ms, OFFLINE_BANDWIDTH_BPS)
+            new_flow_index, self.lcm_ms, OFFLINE_BANDWIDTH_BPS,
+            initial_link_schedule=self.initial_link_schedule)
 
         return Problem(obj_func=obj_fn,
                        bounds=original_problem.bounds,
-                       minmax='min')
+                       minmax='min',
+                       log_to='none')

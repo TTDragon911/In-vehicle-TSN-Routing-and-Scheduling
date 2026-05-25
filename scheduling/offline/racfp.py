@@ -24,6 +24,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
 from config import RACFP_LAMBDA, RACFP_W1, RACFP_W2, RACFP_W3
 
 
+def _normalize_priority(priority: float, min_priority: float = 0.0,
+                        max_priority: float = 7.0) -> float:
+    """Normalize PCP-style priority where a larger value means higher priority."""
+    return (priority - min_priority) / max(max_priority - min_priority, 1e-6)
+
+
 # ── 链流划分 ─────────────────────────────────────────────────────
 def partition_chain_flows(
     relationship_matrix: np.ndarray,
@@ -102,7 +108,7 @@ def calculate_weighted_priority_chain(
             s   = float(row['size'])     if 'size'     in row else 1500.0
             d   = float(row['deadline']) if 'deadline' in row else 1.0
 
-            norm_p = (max_priority - p) / (max_priority - min_priority)
+            norm_p = _normalize_priority(p, min_priority, max_priority)
             norm_s = (s - min_size) / size_range
             norm_d = ((1.0/d) - (1.0/max_deadline)) / deadline_range
             total += w1 * norm_p + w2 * norm_s + w3 * norm_d
@@ -144,7 +150,7 @@ def calculate_weighted_priority_single(
         p = float(row.get('priority', 6))
         s = float(row.get('size', 1500))
         d = float(row.get('deadline', 1))
-        norm_p = (max_priority - p) / (max_priority - min_priority)
+        norm_p = _normalize_priority(p, min_priority, max_priority)
         norm_s = (s - min_size) / size_range
         norm_d = ((1.0/d) - (1.0/max_dl)) / dl_range
         w = w1*norm_p + w2*norm_s + w3*norm_d
@@ -188,7 +194,7 @@ def calculate_scheduling_units_priority(
             p = float(row.get('priority', 6))
             s = float(row.get('size', 1500))
             d = float(row.get('deadline', 1))
-            norm_p = p / max(max_priority - min_priority, 1e-6)
+            norm_p = _normalize_priority(p, min_priority, max_priority)
             norm_s = (s - min_size) / size_range
             norm_d = ((1.0/d) - (1.0/max_dl)) / dl_range
             total += w1*norm_p + w2*norm_s + w3*norm_d

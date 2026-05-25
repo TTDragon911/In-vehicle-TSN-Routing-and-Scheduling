@@ -42,6 +42,7 @@ from .base import BaseOnlineScheduler
 from .actor_critic import DAMPPOModel
 from scheduling.online.da_mask import generate_mask, NEG_INF
 from scheduling.online.state_builder import build_state_vector
+from scheduling.online.time_offset import action_to_path_offset, offset_index_to_us
 from network.tsn_protocol import calc_transmission_us
 from config import BW_BACKBONE_BPS
 
@@ -118,7 +119,7 @@ class DAMPPO(BaseOnlineScheduler):
         self.optimizer = optim.Adam(self.model.parameters(), lr=RL_LR)
 
     def _action_to_k_delta(self, action_idx: int) -> tuple:
-        return int(action_idx // PHI_FIXED), int(action_idx % PHI_FIXED)
+        return action_to_path_offset(action_idx, PHI_FIXED)
 
     def train(self, n_epochs: int = 500, steps_per_epoch: int = 64,
               ppo_iters: int = 4, static_flows: list = None,
@@ -130,7 +131,7 @@ class DAMPPO(BaseOnlineScheduler):
             static_flows: 初始静态流集（用于构建初始环境状态）
             dep_matrix:   静态流依赖矩阵
         """
-        from scheduling.online.slot_matrix import SlotMatrix
+        from scheduling.online.slot_matrix import build_initial_slot_matrix
         from data.data_generator import load_or_generate_flows
         from scheduling.offline.dep_matrix import generate_dep_matrix
 
@@ -142,9 +143,8 @@ class DAMPPO(BaseOnlineScheduler):
         if dep_matrix is None:
             dep_matrix = generate_dep_matrix(static_flows, seed=self.seed)
 
-        slot_matrix    = SlotMatrix()
+        initial_slot, initial_sched = build_initial_slot_matrix(static_flows, self.G)
         flow_index     = {f['flow_id']: i for i, f in enumerate(static_flows)}
-        scheduled_info = {}
         reward_history = []
 
         from network.flow_model import generate_burst_tt_flow, generate_burst_be_flow
@@ -155,6 +155,8 @@ class DAMPPO(BaseOnlineScheduler):
         pbar = _tqdm(range(n_epochs), desc='[DA-MPPO]', unit='ep',
                      dynamic_ncols=True, leave=True)
         for epoch in pbar:
+            slot_matrix = initial_slot.copy()
+            scheduled_info = dict(initial_sched)
             buf_res, buf_topo, buf_dep = [], [], []
             buf_act, buf_lp, buf_val  = [], [], []
             buf_rew, buf_don, buf_msk = [], [], []
@@ -191,7 +193,8 @@ class DAMPPO(BaseOnlineScheduler):
 
                 act, lp, val, _ = self.model.get_action(
                     s_res_t, s_topo_t, s_dep_t, mask_flat, greedy=False)
-                k, delta = self._action_to_k_delta(act.item())
+                k, offset_idx = self._action_to_k_delta(act.item())
+                delta = offset_index_to_us(flow_i, offset_idx, PHI_FIXED)
                 ok, e2e, recs = execute_schedule(
                     flow_i, k, delta, candidate_paths, slot_matrix, self.G)
                 rew = compute_reward(ok, e2e, flow_i.get('deadline_us'))
@@ -309,7 +312,8 @@ class DAMPPO(BaseOnlineScheduler):
                     s_res_t, s_topo_t, s_dep_t, mask_flat, greedy=True)
                 inf_us = (time.time() - t0) * 1e6
 
-                k, delta = self._action_to_k_delta(act.item())
+                k, offset_idx = self._action_to_k_delta(act.item())
+                delta = offset_index_to_us(flow_i, offset_idx, PHI_FIXED)
                 ok, e2e, recs = execute_schedule(
                     flow_i, k, delta, candidate_paths, slot_matrix, self.G)
 

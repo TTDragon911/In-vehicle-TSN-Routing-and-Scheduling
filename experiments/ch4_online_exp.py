@@ -187,7 +187,7 @@ def _make_scenario(scenario_type: str, n_events: int, seed: int,
     prob = (
         (CH4_DYNAMIC_TT_RATIO, CH4_DYNAMIC_BE_RATIO, 0.0)
         if scenario_type == 'burst'
-        else (0.14, 0.06, 0.80)
+        else (0.49, 0.21, 0.30)
     )
     gen    = EventGenerator(*prob, seed=int(seed))
     events = [gen.next_event(G, es) for _ in range(n_events)]
@@ -245,10 +245,11 @@ def run_method(method_name: str, method_obj, scenario: dict) -> dict:
         target_flows = list(ev.get('flows', []))
         failed_edge  = ev.get('failed_edge')
         for f in target_flows:
-            if f.get('type') == 'TT' and f['flow_id'] not in fi:
-                dep_mat, fi = expand_dep_matrix_for_dynamic_flow(
-                    dep_mat, fi, f, list(all_flows.values())
-                )
+            # New burst flows are inserted as online arrivals. They should not
+            # inherit hard collaboration/sequence constraints from every static
+            # flow with the same endpoint; otherwise DA-Mask can eliminate the
+            # entire action space for independent arrivals. Existing static
+            # flows affected by failures keep their original DEP constraints.
             all_flows[f['flow_id']] = f
 
         if ev['type'] == EVENT_FAIL and not target_flows:
@@ -257,10 +258,21 @@ def run_method(method_name: str, method_obj, scenario: dict) -> dict:
         if not target_flows and failed_edge is None:
             continue
 
+        released_for_failure = []
+        if failed_edge is not None:
+            from network.topology import restore_link
+            released_for_failure = [f['flow_id'] for f in target_flows]
+            slot.release_all_flows(released_for_failure)
+            for fid in released_for_failure:
+                sched.pop(fid, None)
+
         t0      = time.time()
         results = method_obj.online_inference(
             target_flows, dep_mat, fi, slot, sched, failed_edge)
         elapsed_us = (time.time() - t0) * 1e6
+
+        if failed_edge is not None:
+            restore_link(method_obj.G, *failed_edge)
 
         if not results:
             continue
@@ -277,7 +289,7 @@ def run_method(method_name: str, method_obj, scenario: dict) -> dict:
             inf_list.append(float(np.mean(infs)))
 
         if failed_edge is not None:
-            rec_list.append(elapsed_us)
+            rec_list.append(elapsed_us / max(len(results), 1))
 
         # 截止时间违反率
         n_viol = 0
@@ -502,7 +514,7 @@ def save_results(all_results: dict) -> None:
         print("-"*66)
         for m in METHODS:
             runs = all_results[sc][m]
-            mark = " ◀" if m == PROPOSED_ALGORITHM else ""
+            mark = " <" if m == PROPOSED_ALGORITHM else ""
             print(f"{m:<12}"
                   f"{np.mean([r['success_rate']  for r in runs]):>8.3f}"
                   f"{np.mean([r['e2e_delay_us']  for r in runs]):>10.1f}"

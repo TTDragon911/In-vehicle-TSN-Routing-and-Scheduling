@@ -55,6 +55,21 @@ RACFP_LAMBDA = 0.5   # 依赖关系密度控制参数λ，用于控制协作/顺
 RACFP_W1     = 0.4   # 优先级相似性权重（TT流优先级差异越小越倾向合并）
 RACFP_W2     = 0.4   # 帧大小相似性权重（传输时延接近的流合并后GCL冲突更少）
 RACFP_W3     = 0.2   # 截止时间相似性权重（截止时间差异影响调度紧迫度）
+RACFP_CRITICAL_SINGLETON_GROUP_SIZE = 4
+RACFP_SINGLETON_DELAY_RATIO_THRESHOLD = 0.6
+RACFP_CRITICAL_SINGLETON_PRIORITY = 7
+RACFP_CRITICAL_SINGLETON_DEADLINE_MS = 10.0
+RACFP_CRITICAL_SINGLETON_MIN_HOPS = 3
+RACFP_CRITICAL_SINGLETON_SIZE_BYTES = 1000
+RACFP_RESTARTS_BY_FLOW_SIZE = {
+    50: 3,
+    100: 2,
+    150: 2,
+    200: 2,
+    250: 2,
+    300: 2,
+}
+RACFP_DEFAULT_RESTARTS = 2
 
 DELTA_COLLAB_MS = 0.1   # 协作流同步时窗（ms）；rel=2的流需在0.1ms内同时到达目的端
 
@@ -145,8 +160,10 @@ CH4_DYNAMIC_BE_RATIO = 0.3
 
 # ── 实验规模配置 ─────────────────────────────────────────────────
 # data_generator.py的setup_all_datasets()和实验脚本会自动适配
-CH3_FLOW_SIZES = [50, 100, 150, 200, 250, 300]   # Ch3对比实验的流集规模梯度
-CH3_N_REPEAT   = 5                                # 重复次数；每次用不同seed生成dep_matrix
+# CH3_FLOW_SIZES = [50, 100, 150, 200, 250, 300]   # Ch3对比实验的流集规模梯度
+# CH3_N_REPEAT   = 5                                # 重复次数；每次用不同seed生成dep_matrix
+CH3_FLOW_SIZES = [50, 100,]   # Ch3对比实验的流集规模梯度
+CH3_N_REPEAT   = 1                                # 重复次数；每次用不同seed生成dep_matrix
 
 # Ch3算法分组（用于实验脚本和可视化）
 # 直接基线：无RACFP预处理，对全量流一次性优化

@@ -11,7 +11,8 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 from network.tsn_protocol import calc_transmission_us
-from config import BW_BACKBONE_BPS
+from config import BW_BACKBONE_BPS, PHI_FIXED
+from scheduling.online.time_offset import offset_index_to_us
 from typing import Dict, List, Tuple, Optional
 
 
@@ -126,11 +127,13 @@ def build_initial_slot_matrix(flows: List[dict], G) -> Tuple['SlotMatrix', dict]
         if len(path) < 2:
             continue
 
-        # 逐时隙尝试，搜索范围限制在1个周期内以控制复杂度
-        max_delta = min(int(period_us), 500)
+        # Try PHI_FIXED candidate offsets within one period to match the
+        # Chapter 4 action discretization.
+        max_delta = PHI_FIXED
         allocated = False
 
-        for delta in range(max_delta):
+        for delta_idx in range(max_delta):
+            delta = offset_index_to_us(flow, delta_idx, max_delta)
             cur = float(delta)
             conflict = False
             records = []

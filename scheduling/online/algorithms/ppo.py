@@ -18,6 +18,7 @@ from config import (RL_GAMMA, RL_LAMBDA_GAE, RL_EPSILON, RL_BETA1, RL_BETA2,
 from .base import BaseOnlineScheduler
 from .da_mppo import execute_schedule, compute_reward, compute_gae
 from scheduling.online.state_builder import build_state_vector
+from scheduling.online.time_offset import action_to_path_offset, offset_index_to_us
 
 
 class _PPONet(nn.Module):
@@ -57,11 +58,11 @@ class PPOBaseline(BaseOnlineScheduler):
             flow_i, candidate_paths, slot_matrix, self.G, dep_matrix, flow_index)
         return np.concatenate([s_res, s_topo, s_dep])
 
-    def _ak(self, a): return int(a // PHI_FIXED), int(a % PHI_FIXED)
+    def _ak(self, a): return action_to_path_offset(a, PHI_FIXED)
 
     def train(self, n_epochs=500, steps_per_epoch=64, ppo_iters=4,
               static_flows=None, dep_matrix=None):
-        from scheduling.online.slot_matrix import SlotMatrix
+        from scheduling.online.slot_matrix import build_initial_slot_matrix
         from scheduling.offline.dep_matrix import generate_dep_matrix
         from data.data_generator import load_or_generate_flows
         from network.topology import get_end_systems
@@ -73,7 +74,7 @@ class PPOBaseline(BaseOnlineScheduler):
         if dep_matrix is None:
             dep_matrix = generate_dep_matrix(static_flows, seed=self.seed)
 
-        slot = SlotMatrix()
+        initial_slot, _ = build_initial_slot_matrix(static_flows, self.G)
         fi   = {f['flow_id']: i for i, f in enumerate(static_flows)}
         es   = get_end_systems(self.G)
         cnt  = 10000
@@ -81,6 +82,7 @@ class PPOBaseline(BaseOnlineScheduler):
         pbar = _tqdm(range(n_epochs), desc='[PPO]', unit='ep',
                      dynamic_ncols=True, leave=True)
         for epoch in pbar:
+            slot = initial_slot.copy()
             bufs = {'s':[],'a':[],'lp':[],'v':[],'r':[],'d':[]}
             for _ in range(steps_per_epoch):
                 flow_i = generate_burst_tt_flow(cnt, es, self.rng); cnt += 1
@@ -88,7 +90,8 @@ class PPOBaseline(BaseOnlineScheduler):
                 st     = self._flat_state(flow_i, cps, slot, dep_matrix, fi)
                 s_t    = torch.tensor(st, dtype=torch.float32).unsqueeze(0)
                 a, lp, v = self.model.get_action(s_t)
-                k, d = self._ak(a.item())
+                k, offset_idx = self._ak(a.item())
+                d = offset_index_to_us(flow_i, offset_idx, PHI_FIXED)
                 ok, e2e, _ = execute_schedule(flow_i, k, d, cps, slot, self.G)
                 r = compute_reward(ok, e2e, flow_i.get('deadline_us'))
                 bufs['s'].append(st); bufs['a'].append(a.item())
@@ -137,7 +140,8 @@ class PPOBaseline(BaseOnlineScheduler):
                 a, _, _ = self.model.get_action(
                     torch.tensor(st, dtype=torch.float32).unsqueeze(0), greedy=True)
                 inf = (time.time()-t0)*1e6
-                k, d = self._ak(a.item())
+                k, offset_idx = self._ak(a.item())
+                d = offset_index_to_us(flow_i, offset_idx, PHI_FIXED)
                 ok, e2e, recs = execute_schedule(flow_i, k, d, cps, slot_matrix, self.G)
                 if ok:
                     scheduled_info[flow_i['flow_id']] = {

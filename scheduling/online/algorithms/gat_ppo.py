@@ -17,6 +17,7 @@ from config import (RL_GAMMA, RL_LAMBDA_GAE, RL_EPSILON, RL_BETA1, RL_BETA2,
                     DEP_DIM, TOPO_DIM)
 from .base import BaseOnlineScheduler
 from .da_mppo import execute_schedule, compute_reward, compute_gae
+from scheduling.online.time_offset import action_to_path_offset, offset_index_to_us
 
 
 class GATLayer(nn.Module):
@@ -89,7 +90,7 @@ class GATPPOBaseline(BaseOnlineScheduler):
         self.opt   = optim.Adam(self.model.parameters(), lr=RL_LR)
         self.n_nodes = TOPO_DIM
 
-    def _ak(self, a): return int(a // PHI_FIXED), int(a % PHI_FIXED)
+    def _ak(self, a): return action_to_path_offset(a, PHI_FIXED)
 
     def _dep_vec(self, flow_i, dep_matrix, flow_index):
         s = np.zeros(DEP_DIM, dtype=np.float32)
@@ -103,7 +104,7 @@ class GATPPOBaseline(BaseOnlineScheduler):
 
     def train(self, n_epochs=500, steps_per_epoch=64, ppo_iters=4,
               static_flows=None, dep_matrix=None):
-        from scheduling.online.slot_matrix import SlotMatrix
+        from scheduling.online.slot_matrix import build_initial_slot_matrix
         from scheduling.offline.dep_matrix import generate_dep_matrix
         from data.data_generator import load_or_generate_flows
         from network.topology import get_end_systems
@@ -116,18 +117,21 @@ class GATPPOBaseline(BaseOnlineScheduler):
             dep_matrix = generate_dep_matrix(static_flows, seed=self.seed)
         fi = {f['flow_id']: i for i, f in enumerate(static_flows)}
         es = get_end_systems(self.G)
-        slot = SlotMatrix(); cnt = 10000
+        initial_slot, _ = build_initial_slot_matrix(static_flows, self.G)
+        cnt = 10000
 
         pbar = _tqdm(range(n_epochs), desc='[GAT-PPO]', unit='ep',
                      dynamic_ncols=True, leave=True)
         for epoch in pbar:
+            slot = initial_slot.copy()
             buf = {'dv':[],'a':[],'lp':[],'v':[],'r':[],'d':[]}
             for _ in range(steps_per_epoch):
                 flow_i = generate_burst_tt_flow(cnt, es, self.rng); cnt += 1
                 dv     = self._dep_vec(flow_i, dep_matrix, fi)
                 cps    = self._get_candidate_paths(flow_i, self.K)
                 a, lp, v = self.model.get_action(self.G, dv, n=self.n_nodes)
-                k, d = self._ak(a.item())
+                k, offset_idx = self._ak(a.item())
+                d = offset_index_to_us(flow_i, offset_idx, PHI_FIXED)
                 ok, e2e, _ = execute_schedule(flow_i, k, d, cps, slot, self.G)
                 r = compute_reward(ok, e2e, flow_i.get('deadline_us'))
                 buf['dv'].append(dv.numpy()); buf['a'].append(a.item())
@@ -146,8 +150,11 @@ class GATPPOBaseline(BaseOnlineScheduler):
             for _ in range(ppo_iters):
                 for i in range(0, n, RL_BATCH_SIZE):
                     b   = slice(i, min(i+RL_BATCH_SIZE, n))
-                    x   = self.model.forward(self.G, dv_t[b].mean(0), n=self.n_nodes)
-                    x   = x.expand(min(RL_BATCH_SIZE, n-i), -1)
+                    x = torch.cat(
+                        [self.model.forward(self.G, dv, n=self.n_nodes)
+                         for dv in dv_t[b]],
+                        dim=0,
+                    )
                     p   = F.softmax(self.model.actor(x), -1)
                     d2  = torch.distributions.Categorical(p)
                     lp2 = d2.log_prob(a_t[b])
@@ -177,7 +184,8 @@ class GATPPOBaseline(BaseOnlineScheduler):
                 t0  = time.time()
                 a, _, _ = self.model.get_action(self.G, dv, greedy=True, n=self.n_nodes)
                 inf = (time.time()-t0)*1e6
-                k, d = self._ak(a.item())
+                k, offset_idx = self._ak(a.item())
+                d = offset_index_to_us(flow_i, offset_idx, PHI_FIXED)
                 ok, e2e, recs = execute_schedule(flow_i, k, d, cps, slot_matrix, self.G)
                 if ok:
                     scheduled_info[flow_i['flow_id']] = {

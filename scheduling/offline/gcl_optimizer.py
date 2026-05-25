@@ -126,10 +126,7 @@ def generate_gcl(
         if start_ms < 0:
             continue
 
-        period_ms = flows_df.loc[flow_index[flow_id], 'period']
-        if isinstance(period_ms, pd.Series):
-            period_ms = period_ms.iloc[0]
-        period_ms = float(period_ms)
+        period_ms = float(flows_df.iloc[flow_index[flow_id]]['period'])
 
         # 鍗曡烦浼犺緭鏃跺欢
         hop_delay_ms = calc_transmission_delay_ms(size, bandwidth_bps)
@@ -246,6 +243,150 @@ def calculate_success_rate(gcl: List[dict], total_flows: int) -> float:
     return len(scheduled_ids) / max(total_flows, 1)
 
 
+def validate_gcl_constraints(
+    gcl: List[dict],
+    solution: List[float],
+    flows_df: pd.DataFrame,
+    flow_index: dict,
+    relationship_matrix: Optional[np.ndarray] = None,
+    lcm: Optional[float] = None,
+    delta_ms: float = DELTA_COLLAB_MS,
+    bandwidth_bps: int = OFFLINE_BANDWIDTH_BPS,
+) -> Tuple[List[dict], Dict[str, int]]:
+    """
+    Validate the final GCL and keep only flows satisfying scheduling constraints.
+
+    A flow is counted as successfully scheduled only when:
+      1. all periodic instances in the superperiod have complete hop entries;
+      2. its end-to-end delay does not exceed the deadline;
+      3. its GCL windows do not overlap with other flows on the same link;
+      4. dependency and collaboration constraints are satisfied.
+    """
+    if not gcl:
+        return [], {
+            'raw_scheduled': 0,
+            'valid_scheduled': 0,
+            'incomplete_flows': 0,
+            'deadline_invalid': 0,
+            'resource_invalid': 0,
+            'dependency_invalid': 0,
+            'collaboration_invalid': 0,
+        }
+
+    eps = 1e-9
+    delays = calculate_delay(solution, flows_df, flow_index, bandwidth_bps)
+    delay_by_id = {int(d['flow_id']): d for d in delays}
+    entries_by_flow: Dict[int, List[dict]] = {}
+    for entry in gcl:
+        entries_by_flow.setdefault(int(entry['flow_id']), []).append(entry)
+
+    invalid = set()
+    reasons = {
+        'incomplete_flows': set(),
+        'deadline_invalid': set(),
+        'resource_invalid': set(),
+        'dependency_invalid': set(),
+        'collaboration_invalid': set(),
+    }
+
+    horizon = float(lcm) if lcm is not None else float(flows_df['period'].max())
+
+    for _, row in flows_df.iterrows():
+        fid = int(row['flow_id'])
+        entries = entries_by_flow.get(fid, [])
+        if not entries:
+            continue
+
+        path = eval(row['path']) if isinstance(row['path'], str) else row['path']
+        n_hops = max(len(path) - 1, 1)
+        period_ms = float(row['period'])
+        start_ms = float(solution[flow_index[fid]])
+        expected_cycles = 0
+        cycle_start = start_ms
+        while cycle_start < horizon - eps:
+            expected_cycles += 1
+            cycle_start += period_ms
+        expected_min_entries = expected_cycles * n_hops
+        if len(entries) < expected_min_entries:
+            invalid.add(fid)
+            reasons['incomplete_flows'].add(fid)
+            continue
+
+        dinfo = delay_by_id.get(fid)
+        if dinfo and dinfo['total_delay_ms'] > dinfo['deadline_ms'] + eps:
+            invalid.add(fid)
+            reasons['deadline_invalid'].add(fid)
+
+    entries_by_link: Dict[Tuple, List[dict]] = {}
+    for entry in gcl:
+        key = (entry.get('start_segment'), entry.get('end_segment'))
+        entries_by_link.setdefault(key, []).append(entry)
+    for entries in entries_by_link.values():
+        ordered = sorted(entries, key=lambda e: (
+            float(e.get('start_time_ms', 0.0)),
+            float(e.get('end_time_ms', 0.0)),
+        ))
+        last_end = None
+        last_fid = None
+        for entry in ordered:
+            fid = int(entry['flow_id'])
+            start = float(entry.get('start_time_ms', 0.0))
+            end = float(entry.get('end_time_ms', 0.0))
+            if last_end is not None and start < last_end - eps:
+                invalid.add(fid)
+                reasons['resource_invalid'].add(fid)
+                if last_fid is not None:
+                    reasons['resource_invalid'].add(int(last_fid))
+            if last_end is None or end > last_end:
+                last_end = end
+                last_fid = fid
+
+    if relationship_matrix is not None:
+        changed = True
+        while changed:
+            changed = False
+            valid_ids = set(entries_by_flow) - invalid
+            for fi in list(valid_ids):
+                di = delay_by_id.get(fi)
+                if di is None or fi >= relationship_matrix.shape[0]:
+                    continue
+                for fj in list(valid_ids):
+                    if fi == fj:
+                        continue
+                    dj = delay_by_id.get(fj)
+                    if dj is None or fj >= relationship_matrix.shape[1]:
+                        continue
+                    rel = relationship_matrix[fi, fj]
+                    if rel == 1 and di['end_ms'] > dj['start_ms'] + eps:
+                        invalid.add(fj)
+                        reasons['dependency_invalid'].add(fj)
+                        changed = True
+                    elif rel == -1 and dj['end_ms'] > di['start_ms'] + eps:
+                        invalid.add(fi)
+                        reasons['dependency_invalid'].add(fi)
+                        changed = True
+                    elif rel == 2:
+                        time_diff = abs(di['end_ms'] - dj['end_ms'])
+                        if time_diff > delta_ms + eps:
+                            for fid in (fi, fj):
+                                if fid not in invalid:
+                                    invalid.add(fid)
+                                    reasons['collaboration_invalid'].add(fid)
+                                    changed = True
+
+    valid_gcl = [e for e in gcl if int(e['flow_id']) not in invalid]
+    report = {
+        'raw_scheduled': len(entries_by_flow),
+        'valid_scheduled': len({int(e['flow_id']) for e in valid_gcl}),
+        'incomplete_flows': len(reasons['incomplete_flows']),
+        'deadline_invalid': len(reasons['deadline_invalid']),
+        'resource_invalid': len(reasons['resource_invalid']),
+        'dependency_invalid': len(reasons['dependency_invalid']),
+        'collaboration_invalid': len(reasons['collaboration_invalid']),
+    }
+    return valid_gcl, report
+
+
 def calculate_average_delay(
     solution: List[float],
     flows_df: pd.DataFrame,
@@ -288,11 +429,14 @@ def make_objective_function(
         )
         gcl, _ = generate_gcl(sol, flows_df, flow_index, bandwidth_bps, lcm,
                               initial_link_schedule)
-        sr = calculate_success_rate(gcl, len(flows_df))
+        valid_gcl, _ = validate_gcl_constraints(
+            gcl, sol, flows_df, flow_index, relationship_matrix, lcm,
+            bandwidth_bps=bandwidth_bps)
+        sr = calculate_success_rate(valid_gcl, len(flows_df))
         failure_rate = (1.0 - sr) ** 0.5
 
         delays = calculate_delay(sol, flows_df, flow_index, bandwidth_bps)
-        scheduled_ids = {e['flow_id'] for e in gcl}
+        scheduled_ids = {e['flow_id'] for e in valid_gcl}
         delay_ratios = [
             d['total_delay_ms'] / max(d['deadline_ms'], 1e-9)
             for d in delays if d['flow_id'] in scheduled_ids

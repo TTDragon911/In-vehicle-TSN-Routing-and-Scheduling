@@ -14,6 +14,7 @@ _tqdm = get_tqdm()
 from config import (RL_GAMMA, RL_LR, RL_BATCH_SIZE, K_PATHS, PHI_FIXED, ACTION_DIM)
 from .base import BaseOnlineScheduler
 from .da_mppo import execute_schedule, compute_reward
+from scheduling.online.time_offset import action_to_path_offset, offset_index_to_us
 
 
 class QTASBaseline(BaseOnlineScheduler):
@@ -50,10 +51,10 @@ class QTASBaseline(BaseOnlineScheduler):
             s[3+idx] = min(len(intervals) / 10.0, 1.0)
         return s
 
-    def _ak(self, a): return int(a // PHI_FIXED), int(a % PHI_FIXED)
+    def _ak(self, a): return action_to_path_offset(a, PHI_FIXED)
 
     def train(self, n_epochs=500, steps_per_epoch=64, static_flows=None, dep_matrix=None, **kw):
-        from scheduling.online.slot_matrix import SlotMatrix
+        from scheduling.online.slot_matrix import build_initial_slot_matrix
         from data.data_generator import load_or_generate_flows
         from network.topology import get_end_systems
         from network.flow_model import generate_burst_tt_flow
@@ -62,11 +63,13 @@ class QTASBaseline(BaseOnlineScheduler):
         if static_flows is None:
             static_flows = load_or_generate_flows(self.G, n=100, seed=self.seed)
         es = get_end_systems(self.G)
-        slot = SlotMatrix(); cnt = 10000
+        initial_slot, _ = build_initial_slot_matrix(static_flows, self.G)
+        cnt = 10000
 
         pbar = _tqdm(range(n_epochs), desc='[Q-TAS]', unit='ep',
                      dynamic_ncols=True, leave=True)
         for epoch in pbar:
+            slot = initial_slot.copy()
             for _ in range(steps_per_epoch):
                 flow_i = generate_burst_tt_flow(cnt, es, self.rng); cnt += 1
                 s      = self._state(flow_i, slot)
@@ -77,7 +80,8 @@ class QTASBaseline(BaseOnlineScheduler):
                     with torch.no_grad():
                         a = self.q_net(torch.tensor(s, dtype=torch.float32
                                                     ).unsqueeze(0)).argmax().item()
-                k, d = self._ak(a)
+                k, offset_idx = self._ak(a)
+                d = offset_index_to_us(flow_i, offset_idx, PHI_FIXED)
                 ok, e2e, _ = execute_schedule(flow_i, k, d, cps, slot, self.G)
                 r  = compute_reward(ok, e2e, flow_i.get('deadline_us'))
                 ns = self._state(flow_i, slot)
@@ -125,7 +129,8 @@ class QTASBaseline(BaseOnlineScheduler):
                 a   = self.q_net(torch.tensor(s, dtype=torch.float32
                                               ).unsqueeze(0)).argmax().item()
                 inf = (time.time()-t0)*1e6
-                k, d = self._ak(a)
+                k, offset_idx = self._ak(a)
+                d = offset_index_to_us(flow_i, offset_idx, PHI_FIXED)
                 ok, e2e, recs = execute_schedule(flow_i, k, d, cps, slot_matrix, self.G)
                 if ok:
                     scheduled_info[flow_i['flow_id']] = {

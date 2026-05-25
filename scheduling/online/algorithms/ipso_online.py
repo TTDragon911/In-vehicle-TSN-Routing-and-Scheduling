@@ -13,7 +13,8 @@ from .base import BaseOnlineScheduler
 from .da_mppo import execute_schedule
 from network.tsn_protocol import calc_transmission_us
 from network.topology import get_active_graph
-from config import BW_BACKBONE_BPS
+from scheduling.online.time_offset import offset_index_to_us
+from config import BW_BACKBONE_BPS, PHI_FIXED
 
 
 class IPSOOnlineBaseline(BaseOnlineScheduler):
@@ -52,7 +53,7 @@ class IPSOOnlineBaseline(BaseOnlineScheduler):
 
             size    = flow_i['size_bytes']
             per_us  = flow_i.get('period_us') or 20000
-            phi_i   = min(int(per_us), 500)
+            phi_i   = max(int(per_us), 1)
 
             # 使用IPSO搜索最优时隙偏移
             best_delta = 0
@@ -62,7 +63,7 @@ class IPSOOnlineBaseline(BaseOnlineScheduler):
             try:
                 mealpy_path = os.path.normpath(os.path.join(
                     os.path.dirname(__file__),
-                    '..','..','..','..','..','..','run','mealpy-3.0.1'))
+                    '..','..','..','..','run','mealpy-3.0.1'))
                 if mealpy_path not in sys.path:
                     sys.path.insert(0, mealpy_path)
                 from mealpy.swarm_based.PSO import ImprovedPSO
@@ -71,15 +72,18 @@ class IPSOOnlineBaseline(BaseOnlineScheduler):
 
                 def obj(solution):
                     delta = int(solution[0])
+                    cur = float(delta)
                     for i in range(len(path)-1):
                         edge = (path[i], path[i+1])
                         bw   = self.G[path[i]][path[i+1]].get('bandwidth', BW_BACKBONE_BPS)
                         tr   = calc_transmission_us(size, bw)
-                        if slot_matrix.is_conflict(edge, delta, delta+tr):
+                        if slot_matrix.is_conflict(edge, cur, cur+tr):
                             return 1e6
+                        cur += tr
                     return 0.0
 
-                prob  = Problem(obj_func=obj, bounds=[FloatVar(0.0, float(phi_i))], minmax='min')
+                prob  = Problem(obj_func=obj, bounds=[FloatVar(0.0, float(phi_i))],
+                                minmax='min', log_to='none')
                 model = ImprovedPSO(epoch=20, pop_size=30, c1=1.2, c2=2.0,
                                     w_min=0.2, w_max=0.7, eta=0.1)
                 sol   = model.solve(prob)
@@ -87,9 +91,17 @@ class IPSOOnlineBaseline(BaseOnlineScheduler):
             except Exception:
                 best_delta = 0
 
-            inf_us = (time.time() - t0_total) * 1e6
             ok, e2e, recs = execute_schedule(
                 flow_i, 0, best_delta, [path], slot_matrix, self.G)
+            if not ok:
+                for offset_idx in range(PHI_FIXED):
+                    fallback_delta = offset_index_to_us(flow_i, offset_idx, PHI_FIXED)
+                    ok, e2e, recs = execute_schedule(
+                        flow_i, 0, fallback_delta, [path], slot_matrix, self.G)
+                    if ok:
+                        best_delta = fallback_delta
+                        break
+            inf_us = (time.time() - t0_total) * 1e6
 
             if ok:
                 scheduled_info[flow_i['flow_id']] = {

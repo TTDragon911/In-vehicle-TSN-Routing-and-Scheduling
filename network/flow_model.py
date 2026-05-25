@@ -1,15 +1,10 @@
 """
 车载 TSN 流量模型。
 
-这个文件只负责定义数据流字段，以及按论文口径生成第三章静态 TT 流和
+这个文件只负责定义数据流字段，以及生成TT 流和
 第四章动态 TT/BE 流。路由路径由 data_generator 根据 topology 计算，
 离线/在线调度由 scheduling 模块处理。
 
-论文复现口径：
-- 第三章输入为 TT 流，必须参与离线门控时隙调度。
-- 第四章动态事件包含 TT 和 BE；第三章调度失败流才在第四章中降级为 BE backlog。
-- VCC 可以作为源/目的节点。
-- 控制流只能由 ECU/ZCU 或 VCC 发出，目的节点只能是控制器。
 """
 
 import random
@@ -87,7 +82,7 @@ SERVICE_PROFILES = {
 
 @dataclass
 class Flow:
-    """一条端到端数据流。第三章使用 ms，第四章使用 us。"""
+    """一条端到端数据流。"""
 
     flow_id: int
     src: int
@@ -209,6 +204,18 @@ def _pick_src_dst(service_type: str, all_nodes: List[int], rng: random.Random, g
         dst_choices = [node for node in dst_pool if node != src]
         return int(src), int(rng.choice(dst_choices or dst_pool))
 
+    # Type-aware fallback for callers that cannot pass the topology graph.
+    # In the thesis topology, controllers are VCC/ZCU nodes 0..6 and end
+    # systems are nodes 13..24.
+    controllers = [node for node in all_nodes if 0 <= int(node) <= 6]
+    end_devices = [node for node in all_nodes if int(node) >= 13]
+    if service_type == "control" and controllers:
+        src = rng.choice(controllers)
+        dst_pool = [node for node in all_nodes if node != src]
+        return int(src), int(rng.choice(dst_pool or all_nodes))
+    if service_type in {"camera", "radar", "sensor"} and end_devices and controllers:
+        return int(rng.choice(end_devices)), int(rng.choice(controllers))
+
     src, dst = rng.sample(all_nodes, 2)
     return int(src), int(dst)
 
@@ -222,10 +229,8 @@ def generate_random_flows(
     graph=None,
 ) -> List[Flow]:
     """
-    按论文口径生成第三章静态 TT 流集合。
+    生成第三章静态 TT 流集合。
 
-    end_systems 参数为兼容旧接口保留；在 thesis profile 下实际传入的是允许
-    作为业务端点的节点池，其中可以包含 VCC 和 ZCU。
     """
     rng = random.Random(seed)
 
