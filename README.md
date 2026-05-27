@@ -11,7 +11,6 @@
 - [5. 第四章在线动态调度流程](#5-第四章在线动态调度流程)
 - [6. OMNeT++ 网络事件验证](#6-omnet-网络事件验证)
 - [7. 常用运行命令](#7-常用运行命令)
-- [8. 讲解代码顺序](#8-讲解代码顺序)
 
 ## 1. 项目目标
 
@@ -264,20 +263,3 @@ OMNeT++ 工程默认位于：
 ```text
 F:\00_ROOT\02_Work_Project\02_Project_TSN\omnet_vehicle_tsn\VehicleTSNReplay
 ```
-
-## 8. 讲解代码顺序
-
-1. [config.py](config.py)：说明实验规模、带宽、目标函数权重和算法参数；
-2. [network/topology.py](network/topology.py)：说明车载 TSN 拓扑节点和链路；
-3. [network/flow_model.py](network/flow_model.py) 与 [data/data_generator.py](data/data_generator.py)：说明业务流字段和数据集生成；
-4. [scheduling/offline/dep_matrix.py](scheduling/offline/dep_matrix.py)：说明依赖矩阵如何表示顺序和协作关系；
-5. [scheduling/offline/racfp.py](scheduling/offline/racfp.py)：说明链流划分和调度单元排序；
-6. [scheduling/offline/gcl_optimizer.py](scheduling/offline/gcl_optimizer.py)：说明 GCL 生成、最终约束校验和目标函数；
-7. [scheduling/offline/algorithms/](scheduling/offline/algorithms/)：说明各优化器如何统一接入；
-8. [experiments/ch3_offline_exp.py](experiments/ch3_offline_exp.py)：说明第三章主实验如何组织所有算法；
-9. [experiments/ch3_lbkprga_ablation.py](experiments/ch3_lbkprga_ablation.py)：说明新增对比算法实验；
-10. [scheduling/online/](scheduling/online/) 与 [experiments/ch4_online_exp.py](experiments/ch4_online_exp.py)：说明第四章在线调度；
-11. [scripts/](scripts/)：说明 OMNeT++ 输入导出和工程生成。
-
-
-这些路径已经在 [.gitignore](.gitignore) 中配置为忽略项，正式提交或展示代码时可以只保留核心源码和说明文档。
