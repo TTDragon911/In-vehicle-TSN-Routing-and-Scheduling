@@ -7,7 +7,10 @@ import sys, os
 try:
     from tqdm import tqdm as _tqdm
 except ImportError:
-    def _tqdm(it, **kw): return it
+    def _tqdm(it, **kw):
+        """在 tqdm 不可用时保持训练循环可迭代。"""
+
+        return it
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))))
 from utils.progress import get_tqdm
@@ -22,6 +25,8 @@ from scheduling.online.time_offset import action_to_path_offset, offset_index_to
 
 
 class _PPONet(nn.Module):
+    """不使用 DA-Mask 和多分量编码的标准 PPO 网络。"""
+
     def __init__(self, state_dim, action_dim):
         super().__init__()
         self.actor  = nn.Sequential(nn.Linear(state_dim, 128), nn.Tanh(),
@@ -31,6 +36,8 @@ class _PPONet(nn.Module):
                                     nn.Linear(128, 1))
 
     def get_action(self, state, greedy=False):
+        """根据扁平状态向量采样或贪心选择动作。"""
+
         logits = self.actor(state)
         probs  = F.softmax(logits, dim=-1)
         action = probs.argmax(-1) if greedy else torch.distributions.Categorical(probs).sample()
@@ -39,12 +46,16 @@ class _PPONet(nn.Module):
         return action, lp, val
 
     def evaluate(self, state, actions):
+        """计算 PPO 更新所需的动作 log-prob、熵和价值估计。"""
+
         probs   = F.softmax(self.actor(state), dim=-1)
         dist    = torch.distributions.Categorical(probs)
         return dist.log_prob(actions), dist.entropy(), self.critic(state).squeeze(-1)
 
 
 class PPOBaseline(BaseOnlineScheduler):
+    """第四章标准 PPO 对比算法，不使用依赖感知动作掩码。"""
+
     STATE_DIM = RES_DIM + TOPO_DIM + DEP_DIM
 
     def __init__(self, seed=42):
@@ -54,14 +65,27 @@ class PPOBaseline(BaseOnlineScheduler):
         self.opt   = optim.Adam(self.model.parameters(), lr=RL_LR)
 
     def _flat_state(self, flow_i, candidate_paths, slot_matrix, dep_matrix, flow_index):
+        """将三类状态特征拼接为 PPO 使用的单一向量。"""
+
         s_res, s_topo, s_dep = build_state_vector(
             flow_i, candidate_paths, slot_matrix, self.G, dep_matrix, flow_index)
         return np.concatenate([s_res, s_topo, s_dep])
 
-    def _ak(self, a): return action_to_path_offset(a, PHI_FIXED)
+    def _ak(self, a):
+        """将一维动作编号解码为路径编号和偏移编号。"""
+
+        return action_to_path_offset(a, PHI_FIXED)
 
     def train(self, n_epochs=500, steps_per_epoch=64, ppo_iters=4,
-              static_flows=None, dep_matrix=None):
+              static_flows=None, dep_matrix=None, initial_slot=None,
+              initial_sched=None):
+        """
+        在第三章初始时隙占用上训练 PPO 基线。
+
+        该基线观察与 DA-MPPO 相同的状态信息，但不在策略采样前使用 DA-Mask
+        过滤非法动作，因此用于衡量依赖感知掩码和结构化编码的贡献。
+        """
+
         from scheduling.online.slot_matrix import build_initial_slot_matrix
         from scheduling.offline.dep_matrix import generate_dep_matrix
         from data.data_generator import load_or_generate_flows
@@ -74,7 +98,10 @@ class PPOBaseline(BaseOnlineScheduler):
         if dep_matrix is None:
             dep_matrix = generate_dep_matrix(static_flows, seed=self.seed)
 
-        initial_slot, _ = build_initial_slot_matrix(static_flows, self.G)
+        if initial_slot is None:
+            initial_slot, _ = build_initial_slot_matrix(static_flows, self.G)
+        else:
+            initial_slot = initial_slot.copy()
         fi   = {f['flow_id']: i for i, f in enumerate(static_flows)}
         es   = get_end_systems(self.G)
         cnt  = 10000
@@ -85,7 +112,8 @@ class PPOBaseline(BaseOnlineScheduler):
             slot = initial_slot.copy()
             bufs = {'s':[],'a':[],'lp':[],'v':[],'r':[],'d':[]}
             for _ in range(steps_per_epoch):
-                flow_i = generate_burst_tt_flow(cnt, es, self.rng); cnt += 1
+                flow_i = generate_burst_tt_flow(
+                    cnt, es, self.rng, graph=self.G); cnt += 1
                 cps    = self._get_candidate_paths(flow_i, self.K)
                 st     = self._flat_state(flow_i, cps, slot, dep_matrix, fi)
                 s_t    = torch.tensor(st, dtype=torch.float32).unsqueeze(0)
@@ -126,6 +154,8 @@ class PPOBaseline(BaseOnlineScheduler):
 
     def online_inference(self, target_flows, dep_matrix, flow_index,
                          slot_matrix, scheduled_info, failed_edge=None):
+        """对在线到达流执行贪心策略推理并尝试写入 SlotMatrix。"""
+
         self.model.eval()
         if failed_edge:
             from network.topology import mark_link_failed

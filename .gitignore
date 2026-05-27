@@ -86,3 +86,4 @@ desktop.ini
 
 /tests/test_ch3_racfp_runtime.py
 /tests/test_ch4_time_offset.py
+/tests

@@ -1,5 +1,5 @@
 """
-Chapter 3实验：RACFP链流顺序调度 vs 直接调度对比
+第三章实验：RACFP链流顺序调度 vs 直接调度对比
 
 算法分组：
   RACFP+* (顺序调度): RACFP先划分链流优先级 → 各优化器逐链调度；运行时间含RACFP
@@ -107,6 +107,8 @@ def _append_incremental_result(n: int, seed: int, method: str, metrics: dict) ->
 # ── 数据加载 ─────────────────────────────────────────────────────
 
 def _stable_seed(*parts) -> int:
+    """根据实验维度生成稳定随机种子，保证不同算法和规模可复现。"""
+
     text = "|".join(str(part) for part in parts)
     value = 2166136261
     for ch in text:
@@ -116,11 +118,15 @@ def _stable_seed(*parts) -> int:
 
 
 def _racfp_restarts_for_scale(n_flows: int) -> int:
+    """按流规模读取 RACFP+ 优化器重启次数配置。"""
+
     return int(RACFP_RESTARTS_BY_FLOW_SIZE.get(
         int(n_flows), RACFP_DEFAULT_RESTARTS))
 
 
 def _load_flows(n: int, seed: int) -> tuple:
+    """加载或生成指定规模的第三章静态流数据及其 DEP 矩阵。"""
+
     data_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)),
                              'data', 'generated', f'{n}flows')
     csv_path = os.path.join(data_dir, '1_flowset.csv')
@@ -282,7 +288,7 @@ def _merge_new_link_schedule(global_link_schedule: dict, returned_schedule: dict
 
 def _candidate_singleton_offsets(row: pd.Series, global_link_schedule: dict,
                                  lcm_ms: float) -> list:
-    """Return deterministic candidate offsets for direct singleton insertion."""
+    """为单流直接插入生成确定性的候选发送偏移量。"""
     path = row['path']
     if isinstance(path, str):
         path = ast.literal_eval(path)
@@ -293,8 +299,8 @@ def _candidate_singleton_offsets(row: pd.Series, global_link_schedule: dict,
     candidates = {0.0}
     for hop_idx, (u, v) in enumerate(zip(path[:-1], path[1:])):
         for _, occupied_end in global_link_schedule.get((u, v), []):
-            # If hop hop_idx must begin after an occupied interval, the flow
-            # offset must be shifted back by the previous hop transmissions.
+            # 若第 hop_idx 跳需要避开已有占用区间，则整条流的发送偏移量
+            # 需要扣除该跳之前已经经历的逐跳传输时间。
             offset = (occupied_end - hop_idx * hop_delay_ms) % period_ms
             candidates.add(round(max(0.0, min(offset, period_ms)), 6))
 
@@ -302,6 +308,8 @@ def _candidate_singleton_offsets(row: pd.Series, global_link_schedule: dict,
 
 
 def _flow_subset_in_order(flows_df: pd.DataFrame, flow_ids: list) -> pd.DataFrame:
+    """按 RACFP 调度顺序提取流子集，保持局部优化变量顺序稳定。"""
+
     rows = []
     for fid in flow_ids:
         match = flows_df[flows_df['flow_id'] == fid]
@@ -315,12 +323,12 @@ def _insert_singleton_flow_earliest(chain_df: pd.DataFrame,
                                     global_link_schedule: dict,
                                     lcm_ms: float) -> tuple:
     """
-    Insert a one-flow RACFP scheduling unit without running a meta-heuristic.
+    对单流 RACFP 调度单元执行最早可行插入。
 
-    RACFP may leave many unrelated flows as singleton units. Running a full
-    IPSO/PSO/GSKA/IGWO budget for each singleton dominates runtime and does not
-    match the intended complexity reduction. For singletons, the objective is
-    simply the earliest offset that can be placed into the accumulated GCL.
+    RACFP 划分后可能产生大量无依赖的孤立流。若对每个孤立流都调用完整的
+    IPSO/PSO/GSKA/IGWO 搜索预算，会显著增加运行时间，也不符合 RACFP 通过
+    分解调度降低复杂度的设计目标。因此，对于普通单流单元，仅在已累积的
+    全局 GCL 占用基础上寻找最早可行发送偏移量。
     """
     row = chain_df.iloc[0]
     fid = int(row['flow_id'])
@@ -340,6 +348,8 @@ def _insert_singleton_flow_earliest(chain_df: pd.DataFrame,
 
 
 def _singleton_delay_ratio(row: pd.Series, sol: list) -> float:
+    """估计单流贪心插入后的端到端时延与 deadline 比值。"""
+
     if not sol or sol[0] < 0:
         return float("inf")
     path = row['path']
@@ -353,6 +363,8 @@ def _singleton_delay_ratio(row: pd.Series, sol: list) -> float:
 
 
 def _is_static_critical_singleton(row: pd.Series) -> bool:
+    """判断孤立流是否需要进入小批量优化而非直接贪心插入。"""
+
     path = row['path']
     if isinstance(path, str):
         path = ast.literal_eval(path)
@@ -369,6 +381,8 @@ def _is_static_critical_singleton(row: pd.Series) -> bool:
 
 
 def _empty_singleton_stats() -> dict:
+    """初始化 RACFP 孤立流处理策略的统计字段。"""
+
     return {
         'n_singleton_greedy': 0,
         'n_singleton_optimized': 0,
@@ -513,7 +527,7 @@ def _run_racfp_sequential(
     FloatVar,
     rng_seed: int = 42,
 ) -> tuple:
-    """Run RACFP scheduling units sequentially with a hybrid singleton policy."""
+    """按 RACFP 调度顺序逐单元调度，并对孤立流采用贪心与小批量优化结合的策略。"""
     global_gcl: list = []
     global_link_schedule: dict = {}
     fitness_history: list = []
@@ -523,6 +537,13 @@ def _run_racfp_sequential(
     global_sol = [0.0] * len(flows_df)
 
     def optimize_unit(chain, is_singleton_group=False, fallback_count=0):
+        """
+        对一个 RACFP 调度单元执行局部优化并合并到全局 GCL。
+
+        chain 可以是真实依赖链，也可以是若干关键孤立流组成的伪组。局部优化时
+        传入 global_link_schedule，确保后续单元不会占用前序单元已经使用的时隙。
+        """
+
         nonlocal opt_time
         chain_df = _flow_subset_in_order(flows_df, chain)
         if chain_df.empty:
@@ -571,6 +592,8 @@ def _run_racfp_sequential(
             singleton_stats['n_pseudo_singleton_groups'] += 1
 
     def flush_pending_singletons():
+        """将已缓存的关键孤立流作为一个伪调度单元批量优化。"""
+
         if not pending_singletons:
             return
         unit = [item['flow_id'] for item in pending_singletons]
@@ -579,6 +602,8 @@ def _run_racfp_sequential(
         pending_singletons.clear()
 
     def buffer_singleton(fid: int, fallback: bool = False):
+        """缓存关键孤立流，达到阈值后触发批量优化。"""
+
         pending_singletons.append({'flow_id': fid, 'fallback': fallback})
         if len(pending_singletons) >= RACFP_CRITICAL_SINGLETON_GROUP_SIZE:
             flush_pending_singletons()
@@ -635,6 +660,13 @@ def _run_racfp_restarted(
     rng_seed: int,
     n_restarts: int,
 ) -> tuple:
+    """
+    对 RACFP+ 方法执行多次顺序调度重启并选择最优结果。
+
+    重启只改变元启发式搜索随机性，不改变 RACFP 的链划分结果。选择准则优先考虑
+    成功率，其次比较目标函数和平均时延比。
+    """
+
     best = None
     total_runtime = 0.0
     total_calls = 0
@@ -677,6 +709,13 @@ def _run_racfp_restarted(
 
 
 def run_single_scale(n: int, seed: int = 42) -> dict:
+    """
+    执行一个流规模和一个随机种子的完整第三章实验。
+
+    该函数同时运行直接优化基线和 RACFP+ 顺序调度方法，并为提出算法导出第四章
+    可直接读取的初始状态文件。
+    """
+
     _log_progress(f"[ScaleStart] N={n} seed={seed}")
     print(f"\n{'='*50}")
     print(f"流规模 N={n} (seed={seed})")
@@ -769,11 +808,11 @@ def run_single_scale(n: int, seed: int = 42) -> dict:
             racfp_time_s, Problem, FloatVar, obj_fn, rng_seed=seed,
             n_restarts=n_restarts)
 
-        # Use the same objective function value as direct baselines so the
-        # fitness column remains comparable across all Chapter 3 methods.
+        # 使用与直接基线相同的全局目标函数计算 fitness，
+        # 保证第三章所有方法的 fitness 指标具有可比性。
         fitness_approx = obj_fn(global_sol)
 
-        # 使用真实的全局solution向量计算时延/抖动等指标（非dummy_sol=0填充）
+        # 使用按原始 flow_index 对齐的全局解向量计算时延和抖动指标。
         metrics = _collect_metrics(gcl, global_sol, flows_df, flow_index,
                                    fitness_approx, runtime, lcm_ms, rel_mat)
         metrics['history'] = history
@@ -813,6 +852,8 @@ def run_single_scale(n: int, seed: int = 42) -> dict:
 # ── 全规模重复实验 ────────────────────────────────────────────────
 
 def run_all_scales(repeat: int = CH3_N_REPEAT) -> dict:
+    """按 config 中定义的流规模和重复次数运行第三章主实验。"""
+
     all_results = {n: {m: [] for m in ALL_METHODS} for n in CH3_FLOW_SIZES}
 
     for run in range(repeat):
@@ -832,6 +873,8 @@ def run_all_scales(repeat: int = CH3_N_REPEAT) -> dict:
 # ── 保存与可视化 ──────────────────────────────────────────────────
 
 def save_and_plot(all_results: dict) -> None:
+    """保存第三章结果表、配置快照和所有可视化图表。"""
+
     print(f"\n\n保存实验结果 → {RESULTS_DIR}")
 
     metrics_cols = [
@@ -856,7 +899,7 @@ def save_and_plot(all_results: dict) -> None:
         pd.DataFrame(rows).to_csv(
             os.path.join(RESULTS_DIR, f'{metric}.csv'), index=False)
 
-    # 逐run详细数据
+    # 逐次运行详细数据
     detail_rows = []
     for n in CH3_FLOW_SIZES:
         for m in ALL_METHODS:
@@ -867,7 +910,7 @@ def save_and_plot(all_results: dict) -> None:
     pd.DataFrame(detail_rows).to_csv(
         os.path.join(RESULTS_DIR, 'all_runs_detail.csv'), index=False)
 
-    # 收敛曲线（取150flows最后一次run，所有方法）
+    # 收敛曲线（取150条流规模的最后一次运行，覆盖所有方法）
     ref_n = min(150, max(CH3_FLOW_SIZES))
     conv_data = {}
     for m in ALL_METHODS:

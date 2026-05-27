@@ -158,14 +158,15 @@ def test_ch4_dynamic_tt_flow_parameters_follow_thesis_ranges():
             assert flow["size_bytes"] <= 1500
 
 
-def test_ch4_dynamic_events_use_7_to_3_tt_be_ratio_and_update_dep_matrix():
+def test_ch4_dynamic_events_use_8_to_2_tt_be_ratio_and_update_dep_matrix():
     graph = build_invehicle_topology()
-    generator = EventGenerator(prob_tt=0.7, prob_be=0.3, prob_fail=0.0, seed=2026)
+    generator = EventGenerator(
+        prob_tt=0.8, prob_be=0.2, prob_link_fail=0.0, seed=2026)
     events = [generator.next_event(graph, get_end_systems(graph)) for _ in range(100)]
     types = [event["flows"][0]["type"] for event in events]
 
-    assert types.count("TT") == 70
-    assert types.count("BE") == 30
+    assert types.count("TT") == 80
+    assert types.count("BE") == 20
 
     static_flows = [
         {"flow_id": 0, "src": VCC, "dst": 1, "size_bytes": 64, "period_us": 5000, "deadline_us": 5000, "priority": 7},
@@ -184,6 +185,21 @@ def test_ch4_dynamic_events_use_7_to_3_tt_be_ratio_and_update_dep_matrix():
     assert updated.shape == (2, 2)
     assert updated_index[100] == 1
     assert updated[1, 0] != 0 or updated[0, 1] != 0
+
+
+def test_ch4_failure_events_use_7_to_3_link_node_ratio():
+    graph = build_invehicle_topology()
+    generator = EventGenerator(
+        prob_tt=0.0, prob_be=0.0,
+        prob_link_fail=0.7, prob_node_fail=0.3,
+        seed=2026,
+    )
+    events = [generator.next_event(graph, get_end_systems(graph)) for _ in range(100)]
+
+    assert sum(1 for event in events if event["type"] == "link_failure") == 70
+    assert sum(1 for event in events if event["type"] == "node_failure") == 30
+    assert all(not event["flows"] for event in events)
+    assert all(event["failed_edges"] for event in events)
 
 
 def test_ch4_dynamic_dep_update_uses_dst_to_src_chain_not_same_source():

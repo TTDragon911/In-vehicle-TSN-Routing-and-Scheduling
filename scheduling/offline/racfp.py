@@ -1,24 +1,18 @@
 """
-RACFP：路由感知链流划分算法（Route-Aware Chain Flow Partition）
+RACFP链流划分模块。
 
-论文第三章提出算法，核心步骤：
-  1. 生成依赖关系矩阵（见 dep_matrix.py）
-  2. DFS遍历依赖关系图，将有依赖的流划分为链流组（Chain Flow）
-  3. 按加权优先级对链流组和孤立流排序
-  4. 按序调度（优先保证高优先级链流的截止时间约束）
-
-优先级计算（三维加权归一化）：
-  W_chain = w1×norm(priority) + w2×norm(size) + w3×norm(1/deadline)
-  w1=0.4, w2=0.4, w3=0.2（论文实验取值）
+该模块根据DEP依赖矩阵将业务流划分为链流组和孤立流，并进一步生成
+有序调度单元。每个调度单元可以是包含多条业务流的依赖链，也可以是
+单条孤立业务流。调度顺序由优先级、帧长度和截止期紧迫程度综合确定。
 """
+
+import os
+import sys
+from typing import List, Tuple
 
 import numpy as np
 import pandas as pd
-import networkx as nx
-import os
-import matplotlib.pyplot as plt
-from typing import List, Tuple, Optional
-import sys
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 from config import RACFP_LAMBDA, RACFP_W1, RACFP_W2, RACFP_W3
@@ -26,30 +20,31 @@ from config import RACFP_LAMBDA, RACFP_W1, RACFP_W2, RACFP_W3
 
 def _normalize_priority(priority: float, min_priority: float = 0.0,
                         max_priority: float = 7.0) -> float:
-    """Normalize PCP-style priority where a larger value means higher priority."""
+    """归一化PCP优先级，数值越大表示业务优先级越高。"""
     return (priority - min_priority) / max(max_priority - min_priority, 1e-6)
 
 
-# ── 链流划分 ─────────────────────────────────────────────────────
 def partition_chain_flows(
     relationship_matrix: np.ndarray,
     num_flows: int,
 ) -> Tuple[List[List[int]], List[int]]:
     """
-    基于依赖关系矩阵，用DFS划分链流组。
+    基于依赖关系矩阵，使用DFS划分链流组。
 
-    Args:
-        relationship_matrix: (N,N) DEP矩阵，值∈{-1,0,1,2}
-        num_flows: 流总数
+    参数：
+        relationship_matrix: 形状为(N,N)的DEP矩阵，取值为{-1,0,1,2}。
+        num_flows: 业务流总数。
 
-    Returns:
-        chain_flows: 链流组列表，每组为flow_index列表
-        unrelated_flows: 未参与任何链的孤立流index列表
+    返回：
+        chain_flows: 链流组列表，每个链流组由业务流行号组成。
+        unrelated_flows: 未归入多流链的业务流行号列表。
     """
     visited = [False] * num_flows
     chain_flows = []
 
-    def dfs(idx: int, current_chain: List[int]):
+    def dfs(idx: int, current_chain: List[int]) -> None:
+        """沿 DEP 非零边遍历同一连通业务链。"""
+
         visited[idx] = True
         current_chain.append(idx)
         for next_idx in range(num_flows):
@@ -64,13 +59,13 @@ def partition_chain_flows(
                 chain_flows.append(chain)
 
     chain_member_set = {fi for chain in chain_flows for fi in chain}
-    unrelated_flows = [i for i in range(num_flows)
-                       if i not in chain_member_set]
+    unrelated_flows = [
+        i for i in range(num_flows) if i not in chain_member_set
+    ]
 
     return chain_flows, unrelated_flows
 
 
-# ── 链流优先级计算 ────────────────────────────────────────────────
 def calculate_weighted_priority_chain(
     chain_flows: List[List[int]],
     flows_df: pd.DataFrame,
@@ -79,38 +74,41 @@ def calculate_weighted_priority_chain(
     w3: float = RACFP_W3,
 ) -> Tuple[List[List[int]], List[Tuple[int, float]]]:
     """
-    计算链流组的加权优先级并排序（降序）。
+    计算链流组综合优先级，并按优先级从高到低排序。
 
-    归一化说明：
-      priority: 反转后归一化（7→0, 0→1；高优先级数值小→归一化后大）
-      size:     正向归一化（越大越先调度，占用资源多需优先）
-      deadline: 倒数归一化（deadline越小→紧迫度越高→排序靠前）
+    计算前分别对优先级、帧长度和截止期倒数进行归一化。帧越大、截止期
+    越紧的链流组会获得更高的调度优先级。
+
     """
     if flows_df.index.name != 'flow_id' and 'flow_id' in flows_df.columns:
         flows_df = flows_df.set_index('flow_id')
 
     max_priority = 7
     min_priority = 0
-    max_size     = flows_df['size'].max() if 'size' in flows_df else 1500.0
-    min_size     = flows_df['size'].min() if 'size' in flows_df else 64.0
-    max_deadline = flows_df['deadline'].max() if 'deadline' in flows_df else 200.0
-    min_deadline = flows_df['deadline'].min() if 'deadline' in flows_df else 1.0
+    max_size = flows_df['size'].max() if 'size' in flows_df else 1500.0
+    min_size = flows_df['size'].min() if 'size' in flows_df else 64.0
+    max_deadline = (
+        flows_df['deadline'].max() if 'deadline' in flows_df else 200.0
+    )
+    min_deadline = (
+        flows_df['deadline'].min() if 'deadline' in flows_df else 1.0
+    )
 
-    size_range     = max(max_size - min_size, 1e-6)
-    deadline_range = max((1/min_deadline) - (1/max_deadline), 1e-6)
+    size_range = max(max_size - min_size, 1e-6)
+    deadline_range = max((1 / min_deadline) - (1 / max_deadline), 1e-6)
 
     weighted_priorities = []
     for chain_id, chain in enumerate(chain_flows):
         total = 0.0
         for flow_id in chain:
             row = flows_df.loc[flow_id]
-            p   = float(row['priority']) if 'priority' in row else 6.0
-            s   = float(row['size'])     if 'size'     in row else 1500.0
-            d   = float(row['deadline']) if 'deadline' in row else 1.0
+            p = float(row['priority']) if 'priority' in row else 6.0
+            s = float(row['size']) if 'size' in row else 1500.0
+            d = float(row['deadline']) if 'deadline' in row else 1.0
 
             norm_p = _normalize_priority(p, min_priority, max_priority)
             norm_s = (s - min_size) / size_range
-            norm_d = ((1.0/d) - (1.0/max_deadline)) / deadline_range
+            norm_d = ((1.0 / d) - (1.0 / max_deadline)) / deadline_range
             total += w1 * norm_p + w2 * norm_s + w3 * norm_d
 
         avg = total / len(chain)
@@ -129,20 +127,18 @@ def calculate_weighted_priority_single(
     w2: float = RACFP_W2,
     w3: float = RACFP_W3,
 ) -> Tuple[List[int], List[Tuple[int, float]]]:
-    """
-    计算孤立流的加权优先级并排序（降序）。
-    归一化方法与链流相同，保持一致性。
-    """
+    """计算孤立流综合优先级，并按优先级从高到低排序。"""
     if flows_df.index.name != 'flow_id' and 'flow_id' in flows_df.columns:
         flows_df = flows_df.set_index('flow_id')
 
-    max_priority = 7; min_priority = 0
+    max_priority = 7
+    min_priority = 0
     max_size = flows_df['size'].max() if 'size' in flows_df else 1500.0
     min_size = flows_df['size'].min() if 'size' in flows_df else 64.0
-    max_dl   = flows_df['deadline'].max() if 'deadline' in flows_df else 200.0
-    min_dl   = flows_df['deadline'].min() if 'deadline' in flows_df else 1.0
+    max_dl = flows_df['deadline'].max() if 'deadline' in flows_df else 200.0
+    min_dl = flows_df['deadline'].min() if 'deadline' in flows_df else 1.0
     size_range = max(max_size - min_size, 1e-6)
-    dl_range   = max((1/min_dl) - (1/max_dl), 1e-6)
+    dl_range = max((1 / min_dl) - (1 / max_dl), 1e-6)
 
     priority_list = []
     for flow_id in unrelated_flow_ids:
@@ -152,8 +148,8 @@ def calculate_weighted_priority_single(
         d = float(row.get('deadline', 1))
         norm_p = _normalize_priority(p, min_priority, max_priority)
         norm_s = (s - min_size) / size_range
-        norm_d = ((1.0/d) - (1.0/max_dl)) / dl_range
-        w = w1*norm_p + w2*norm_s + w3*norm_d
+        norm_d = ((1.0 / d) - (1.0 / max_dl)) / dl_range
+        w = w1 * norm_p + w2 * norm_s + w3 * norm_d
         priority_list.append((flow_id, w))
 
     priority_list.sort(key=lambda x: x[1], reverse=True)
@@ -169,10 +165,10 @@ def calculate_scheduling_units_priority(
     w3: float = RACFP_W3,
 ) -> Tuple[List[List[int]], List[Tuple[int, float]]]:
     """
-    将链流组和单独流都视为调度单元，统一计算加权优先级。
+    将链流组和孤立流统一视为调度单元进行排序。
 
-    论文中的孤立流并不是“链流全部排完之后再处理”的尾部任务，而是长度为1
-    的链流单元，也需要和多流链一起参与优先级排序。
+    孤立流会被表示为长度为1的调度单元，从而与多流链使用同一套
+    综合优先级排序规则。
     """
     if flows_df.index.name != 'flow_id' and 'flow_id' in flows_df.columns:
         flows_df = flows_df.set_index('flow_id')
@@ -184,7 +180,7 @@ def calculate_scheduling_units_priority(
     max_dl = flows_df['deadline'].max() if 'deadline' in flows_df else 200.0
     min_dl = flows_df['deadline'].min() if 'deadline' in flows_df else 1.0
     size_range = max(max_size - min_size, 1e-6)
-    dl_range = max((1/min_dl) - (1/max_dl), 1e-6)
+    dl_range = max((1 / min_dl) - (1 / max_dl), 1e-6)
 
     priorities = []
     for unit_id, unit in enumerate(scheduling_units):
@@ -196,8 +192,8 @@ def calculate_scheduling_units_priority(
             d = float(row.get('deadline', 1))
             norm_p = _normalize_priority(p, min_priority, max_priority)
             norm_s = (s - min_size) / size_range
-            norm_d = ((1.0/d) - (1.0/max_dl)) / dl_range
-            total += w1*norm_p + w2*norm_s + w3*norm_d
+            norm_d = ((1.0 / d) - (1.0 / max_dl)) / dl_range
+            total += w1 * norm_p + w2 * norm_s + w3 * norm_d
         priorities.append((unit_id, total / len(unit)))
 
     priorities.sort(key=lambda x: x[1], reverse=True)
@@ -205,11 +201,8 @@ def calculate_scheduling_units_priority(
     return sorted_units, priorities
 
 
-# ── RACFP主流程 ──────────────────────────────────────────────────
 class RACFP:
-    """
-    RACFP算法主类，封装完整链流划分与优先级排序流程。
-    """
+    """执行链流划分和调度单元优先级排序。"""
 
     def __init__(self, w1=RACFP_W1, w2=RACFP_W2, w3=RACFP_W3,
                  lambda_val=RACFP_LAMBDA):
@@ -224,49 +217,52 @@ class RACFP:
         relationship_matrix: np.ndarray,
     ) -> dict:
         """
-        执行RACFP算法。
+        对业务流表和依赖矩阵执行RACFP划分。
 
-        Args:
-            flows_df: 含(flow_id, src, dst, size, period, deadline, priority)的DataFrame
-            relationship_matrix: DEP矩阵
+        参数：
+            flows_df: 业务流表，包含flow_id、size、deadline、priority
+                以及路径相关字段。
+            relationship_matrix: DEP矩阵，行列顺序与flows_df行顺序一致。
 
-        Returns:
-            {
-              'chain_flows': 排序后的链流组列表（flow_id列表的列表）,
-              'unrelated_flows': 排序后的孤立流flow_id列表,
-              'chain_priorities': 链流组权重列表,
-              'unrelated_priorities': 孤立流权重列表,
-              'scheduling_order': 完整调度顺序（链流组和孤立流合并）,
-            }
+        返回：
+            包含链流组、孤立流、优先级记录和最终调度顺序的字典。
         """
         num_flows = len(flows_df)
 
-        # Step 1: 链流划分
+        # 先根据DEP矩阵提取存在依赖连接的链流组。
         chain_flows, unrelated_ids = partition_chain_flows(
             relationship_matrix, num_flows
         )
 
-        # Step 2: 将flow_index转为flow_id
-        idx_to_id = {i: row['flow_id']
-                     for i, (_, row) in enumerate(flows_df.iterrows())}
+        # 将行号转换为稳定的flow_id，便于后续模块按业务流编号处理。
+        idx_to_id = {
+            i: row['flow_id'] for i, (_, row) in enumerate(flows_df.iterrows())
+        }
 
         chain_flows_by_id = [
             [idx_to_id[idx] for idx in chain] for chain in chain_flows
         ]
         unrelated_ids_by_id = [idx_to_id[idx] for idx in unrelated_ids]
 
-        # Step 3: 分别保留链流和孤立流内部排序信息，便于日志和结果分析
-        df_idx = flows_df.set_index('flow_id') if 'flow_id' in flows_df.columns \
-                 else flows_df
+        # 分别保留链流组和孤立流的优先级记录，用于实验结果分析。
+        df_idx = (
+            flows_df.set_index('flow_id')
+            if 'flow_id' in flows_df.columns
+            else flows_df
+        )
         sorted_chains, chain_priorities = calculate_weighted_priority_chain(
             chain_flows_by_id, df_idx, self.w1, self.w2, self.w3
         )
-        sorted_unrelated, unrelated_priorities = calculate_weighted_priority_single(
-            unrelated_ids_by_id, df_idx, self.w1, self.w2, self.w3
+        sorted_unrelated, unrelated_priorities = (
+            calculate_weighted_priority_single(
+                unrelated_ids_by_id, df_idx, self.w1, self.w2, self.w3
+            )
         )
 
-        # Step 4: 链流组和孤立流统一作为调度单元排序
-        unit_candidates = chain_flows_by_id + [[fid] for fid in unrelated_ids_by_id]
+        # 将链流组和孤立流统一作为调度单元，得到最终调度顺序。
+        unit_candidates = chain_flows_by_id + [
+            [fid] for fid in unrelated_ids_by_id
+        ]
         scheduling_order, unit_priorities = calculate_scheduling_units_priority(
             unit_candidates, df_idx, self.w1, self.w2, self.w3
         )
@@ -284,8 +280,9 @@ class RACFP:
         }
 
     def print_summary(self, result: dict) -> None:
+        """打印RACFP划分结果摘要，主要用于命令行调试。"""
         print(f"链流组数量: {result['n_chains']}")
-        print(f"  链流组内流数: {result['n_flows_in_chains']}")
+        print(f"  链流组内业务流数量: {result['n_flows_in_chains']}")
         print(f"孤立流数量: {result['n_unrelated']}")
         for i, chain in enumerate(result['chain_flows'][:5]):
             print(f"  Chain-{i}: {chain}")
@@ -293,17 +290,16 @@ class RACFP:
             print(f"  ... 共{result['n_chains']}组")
 
 
-# ── 结果保存 ─────────────────────────────────────────────────────
 def save_racfp_result(result: dict, flows_df: pd.DataFrame,
                       output_dir: str) -> None:
-    """保存RACFP划分结果到CSV"""
+    """将RACFP划分结果保存为CSV文件。"""
     os.makedirs(output_dir, exist_ok=True)
     if 'flow_id' in flows_df.columns:
         df = flows_df.set_index('flow_id')
     else:
         df = flows_df
 
-    # 链流详情
+    # 保存链流组详情。
     chain_rows = []
     for chain_id, chain in enumerate(result['chain_flows']):
         for flow_id in chain:
@@ -313,7 +309,7 @@ def save_racfp_result(result: dict, flows_df: pd.DataFrame,
         pd.DataFrame(chain_rows).to_csv(
             os.path.join(output_dir, 'chain_flows.csv'), index=False)
 
-    # 孤立流
+    # 保存孤立流详情。
     un_rows = []
     max_chain_id = result['n_chains']
     for i, flow_id in enumerate(result['unrelated_flows']):

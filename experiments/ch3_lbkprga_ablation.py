@@ -1,13 +1,13 @@
 """
-Chapter 3 supplement: LB-KPR+GA with and without RACFP.
+第三章LB-KPR+GA补充对比实验脚本。
 
-This script is intentionally independent from ch3_offline_exp.py. It only runs
-the supplementary comparison needed for the thesis table:
+该脚本与ch3_offline_exp.py保持独立，避免影响第三章主实验入口。
+实验内容包括：
 
-  1. LB-KPR+GA direct scheduling
-  2. RACFP+LB-KPR+GA sequential scheduling
+  1. LB-KPR+GA直接联合路由与调度
+  2. RACFP+LB-KPR+GA顺序链流调度
 
-Outputs are saved under experiments/results/ch3_lbkprga/<timestamp>/.
+实验结果保存在experiments/results/ch3_lbkprga/<时间戳>/目录下。
 """
 
 import os
@@ -48,6 +48,7 @@ SUMMARY_CSV = os.path.join(RESULTS_DIR, "lbkprga_racfp_ablation_summary.csv")
 
 
 def _configured_flow_sizes():
+    """读取实验流规模；若未设置环境变量，则使用config.py中的配置。"""
     raw = os.environ.get("LBKPRGA_FLOW_SIZES", "").strip()
     if not raw:
         return list(CH3_FLOW_SIZES)
@@ -55,6 +56,7 @@ def _configured_flow_sizes():
 
 
 def _configured_repeat():
+    """读取重复实验次数；若未设置环境变量，则使用config.py中的配置。"""
     raw = os.environ.get("LBKPRGA_N_REPEAT", "").strip()
     if not raw:
         return int(CH3_N_REPEAT)
@@ -62,6 +64,7 @@ def _configured_repeat():
 
 
 def _load_mealpy():
+    """从本地依赖目录加载mealpy的Problem和FloatVar类。"""
     mealpy_path = os.path.normpath(os.path.join(
         os.path.dirname(__file__), "..", "..", "run", "mealpy-3.0.1"))
     sys.path.insert(0, mealpy_path)
@@ -72,6 +75,7 @@ def _load_mealpy():
 
 def _make_problem(flows_df, rel_mat, flow_index, lcm_ms, Problem, FloatVar,
                   initial_link_schedule=None):
+    """根据业务流子集和已有占用表构造mealpy优化问题。"""
     obj_fn = make_objective_function(
         flows_df, rel_mat, flow_index, lcm_ms, OFFLINE_BANDWIDTH_BPS,
         initial_link_schedule=initial_link_schedule)
@@ -82,6 +86,7 @@ def _make_problem(flows_df, rel_mat, flow_index, lcm_ms, Problem, FloatVar,
 
 
 def _merge_link_schedule(global_link_schedule, returned_schedule):
+    """将新生成的链路占用合并到全局链路占用表。"""
     for key, intervals in returned_schedule.items():
         existing = global_link_schedule.setdefault(key, [])
         existing_set = set(existing)
@@ -92,6 +97,7 @@ def _merge_link_schedule(global_link_schedule, returned_schedule):
 
 
 def _flow_subset_in_order(flows_df, flow_ids):
+    """按给定flow_id顺序提取业务流子表。"""
     rows = []
     for fid in flow_ids:
         match = flows_df[flows_df["flow_id"] == fid]
@@ -102,6 +108,7 @@ def _flow_subset_in_order(flows_df, flow_ids):
 
 def _run_direct_lbkprga(flows_df, rel_mat, flow_index, lcm_ms, G, Problem,
                         FloatVar, seed):
+    """执行LB-KPR选路，并在全局业务流集合上运行一次GA调度。"""
     obj_fn, problem = _make_problem(flows_df, rel_mat, flow_index, lcm_ms,
                                     Problem, FloatVar)
     scheduler = LBKPRGAScheduler(
@@ -127,6 +134,7 @@ def _run_direct_lbkprga(flows_df, rel_mat, flow_index, lcm_ms, G, Problem,
 
 def _run_racfp_lbkprga_once(flows_df, rel_mat, flow_index, lcm_ms, G, Problem,
                             FloatVar, seed):
+    """执行一次RACFP+LB-KPR+GA调度，并返回经过约束校验的指标。"""
     t_route = time.time()
     routed_flows_df = LBKPRGAScheduler(flows_df=flows_df, G=G)._lbkpr_routing()
     route_time_s = time.time() - t_route
@@ -143,6 +151,8 @@ def _run_racfp_lbkprga_once(flows_df, rel_mat, flow_index, lcm_ms, G, Problem,
     pending_singletons = []
 
     def optimize_unit(unit, is_singleton_group=False, fallback_count=0):
+        """对 LB-KPR 改路由后的一个 RACFP 调度单元执行 GA 局部优化。"""
+
         nonlocal opt_time
         unit_df = _flow_subset_in_order(routed_flows_df, unit)
         if unit_df.empty:
@@ -185,6 +195,8 @@ def _run_racfp_lbkprga_once(flows_df, rel_mat, flow_index, lcm_ms, G, Problem,
             singleton_stats["n_pseudo_singleton_groups"] += 1
 
     def flush_pending_singletons():
+        """将缓存的关键孤立流批量提交给优化器。"""
+
         if not pending_singletons:
             return
         unit = [item["flow_id"] for item in pending_singletons]
@@ -195,6 +207,8 @@ def _run_racfp_lbkprga_once(flows_df, rel_mat, flow_index, lcm_ms, G, Problem,
         pending_singletons.clear()
 
     def buffer_singleton(fid, fallback=False):
+        """缓存需要优化处理的孤立流，并在达到阈值时刷新。"""
+
         pending_singletons.append({"flow_id": fid, "fallback": fallback})
         from config import RACFP_CRITICAL_SINGLETON_GROUP_SIZE
         if len(pending_singletons) >= RACFP_CRITICAL_SINGLETON_GROUP_SIZE:
@@ -256,6 +270,7 @@ def _run_racfp_lbkprga_once(flows_df, rel_mat, flow_index, lcm_ms, G, Problem,
 
 def _run_racfp_lbkprga(flows_df, rel_mat, flow_index, lcm_ms, G, Problem,
                        FloatVar, seed):
+    """多次运行RACFP+LB-KPR+GA，并保留综合表现最优的一次结果。"""
     n_restarts = ch3._racfp_restarts_for_scale(len(flows_df))
     best = None
     total_runtime = 0.0
@@ -289,6 +304,7 @@ def _run_racfp_lbkprga(flows_df, rel_mat, flow_index, lcm_ms, G, Problem,
 
 
 def run_one(n_flows, seed, Problem, FloatVar):
+    """在指定流规模和随机种子下运行两种LB-KPR+GA实验形式。"""
     flows_df, rel_mat = ch3._load_flows(n_flows, seed)
     flow_index = {int(row["flow_id"]): idx
                   for idx, row in flows_df.iterrows()}
@@ -312,6 +328,7 @@ def run_one(n_flows, seed, Problem, FloatVar):
 
 
 def save_summary(detail_df):
+    """将逐次实验明细聚合为均值和标准差统计表。"""
     metric_cols = [
         "success_rate",
         "avg_delay_ratio",
@@ -343,6 +360,7 @@ def save_summary(detail_df):
 
 
 def main():
+    """命令行入口函数。"""
     Problem, FloatVar = _load_mealpy()
     flow_sizes = _configured_flow_sizes()
     n_repeat = _configured_repeat()

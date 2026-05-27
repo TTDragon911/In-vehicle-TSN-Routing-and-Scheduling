@@ -1,7 +1,7 @@
 """
 车载 TSN 流量模型。
 
-这个文件只负责定义数据流字段，以及生成TT 流和
+这个文件只负责定义数据流字段，以及生成 TT 流和
 第四章动态 TT/BE 流。路由路径由 data_generator 根据 topology 计算，
 离线/在线调度由 scheduling 模块处理。
 
@@ -14,6 +14,8 @@ from typing import List, Optional
 
 
 class TrafficClass(IntEnum):
+    """IEEE 802.1Q 优先级语义下的业务类别枚举。"""
+
     TC8 = 8
     TC7 = 7
     TC5 = 5
@@ -99,6 +101,8 @@ class Flow:
     path: List[int] = field(default_factory=list)
 
     def to_dict(self) -> dict:
+        """转换为实验 CSV 与调度模块统一使用的字典字段。"""
+
         return {
             "flow_id": self.flow_id,
             "src": self.src,
@@ -115,6 +119,8 @@ class Flow:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Flow":
+        """从 CSV/JSON 读取后的字典恢复为 Flow 对象。"""
+
         import ast
 
         tc_val = d.get("tc", TrafficClass.TC1.value)
@@ -150,6 +156,8 @@ class Flow:
 
 
 def _weighted_choice(rng: random.Random, weights: dict) -> str:
+    """按给定权重抽取业务类型，用于保持仿真场景中的业务比例。"""
+
     labels = list(weights.keys())
     values = [float(weights[k]) for k in labels]
     return rng.choices(labels, weights=values, k=1)[0]
@@ -171,6 +179,14 @@ def _sample_period_deadline(rng: random.Random, prof: dict) -> tuple[float, floa
 
 
 def _pick_src_dst(service_type: str, all_nodes: List[int], rng: random.Random, graph=None):
+    """
+    根据业务类型选择有语义的源宿节点。
+
+    传入拓扑图时使用节点类型和设备类型约束：感知类业务从对应传感器/摄像头/雷达
+    指向控制器，控制类业务限定在 VCC/ZCU 控制域内。未传入拓扑图时仅作为兼容
+    路径，按节点编号范围近似区分控制器和端系统。
+    """
+
     if graph is not None:
         from network.topology import (
             get_control_destinations,
@@ -204,9 +220,8 @@ def _pick_src_dst(service_type: str, all_nodes: List[int], rng: random.Random, g
         dst_choices = [node for node in dst_pool if node != src]
         return int(src), int(rng.choice(dst_choices or dst_pool))
 
-    # Type-aware fallback for callers that cannot pass the topology graph.
-    # In the thesis topology, controllers are VCC/ZCU nodes 0..6 and end
-    # systems are nodes 13..24.
+    # 未传入拓扑图时的类型感知降级路径。
+    # 在论文拓扑中，控制器为 VCC/ZCU 节点0..6，端系统为节点13..24。
     controllers = [node for node in all_nodes if 0 <= int(node) <= 6]
     end_devices = [node for node in all_nodes if int(node) >= 13]
     if service_type == "control" and controllers:
@@ -315,6 +330,13 @@ def get_baseline_static_flows() -> List[Flow]:
 
 
 def _pick_dynamic_endpoint_pair(end_systems: List[int], rng, graph=None):
+    """
+    为第四章动态 TT/BE 事件选择业务端点。
+
+    该函数避免生成交换机到交换机等缺乏业务含义的流。传入拓扑图时，大部分动态
+    流建模为感知节点到控制器，其余为控制器到控制器或执行器。
+    """
+
     if graph is not None:
         from network.topology import get_controller_nodes
 

@@ -5,16 +5,16 @@
   离线调度 (Chapter 3): 毫秒 (ms)
   在线调度 (Chapter 4): 微秒 (μs)
 
-时延模型说明（论文第三章3.2节）：
-  论文仅计及传输时延（transmission delay）和时隙偏移时延（offset），
+时延模型说明：
+  离线调度默认计入传输时延（transmission delay）和时隙偏移时延（offset），
   不计入排队时延（queuing）和传播时延（propagation）。
   车内链路≤5m，传播时延<25ns，相比μs级传输时延可忽略。
-  若需做全仿真对比实验，将 PROC_DELAY_ENABLE / PROP_DELAY_ENABLE 设为 True。
+  若需做完整物理时延对比实验，将 PROC_DELAY_ENABLE / PROP_DELAY_ENABLE 设为 True。
 """
 
 # ── 时延模型开关 ──────────────────────────────────────────────────
 PROC_DELAY_ENABLE = False   # False=仅传输+偏移时延；True=含交换机处理延迟
-PROP_DELAY_ENABLE = False   # False=论文模式；True=含传播延迟（车内<25ns，通常忽略）
+PROP_DELAY_ENABLE = False   # True=含传播延迟（车内<25ns，通常忽略）
 
 # ── 网络物理参数 ─────────────────────────────────────────────────
 BW_BACKBONE_BPS = 100_000_000      # 骨干链路带宽：100 Mbps
@@ -22,9 +22,9 @@ BW_ACCESS_BPS   = 100_000_000      # 接入链路带宽：100 Mbps（SW→传感
 
 PROP_DELAY_US_PER_M     = 0.0      # 实验默认不计传播延迟；完整物理仿真可改为0.005
 CABLE_LENGTH_BACKBONE_M = 5.0      # 保留物理参数；仅当PROP_DELAY_US_PER_M>0时参与传播延迟计算
-CABLE_LENGTH_ACCESS_M   = 1.0      # 保留物理参数；当前论文口径下传播延迟为0，不影响端到端时延
+CABLE_LENGTH_ACCESS_M   = 1.0      # 保留物理参数；仅当PROP_DELAY_US_PER_M>0时参与传播延迟计算
 
-SW_PROC_DELAY_US = 0.0             # 交换机转发处理延迟（μs）；论文不计，设0；
+SW_PROC_DELAY_US = 0.0             # 交换机转发处理延迟（μs）；默认设为0
 
 # 以太网帧开销（bytes）
 # 组成：目的MAC(6)+源MAC(6)+EtherType(2) = 14B；VLAN标签4B；FCS校验4B；帧间隙12B
@@ -42,24 +42,29 @@ N_QUEUES      = 8      # IEEE 802.1Q规定8个优先级队列（PCP 0~7，7为�
 GCL_SLOT_US   = 1.0    # GCL时隙粒度（μs）；用于门控时间离散化，独立于链路带宽
 GUARD_BAND_US = 1.0    # 保护带（μs）；防止低优先级帧抢占TT时隙窗口边界
 
-# 典型流周期集合（ms）；LCM=200ms即调度超周期
-# 对应：雷达5ms、摄像头10ms、速度传感器20ms、高度传感器100ms、控制指令200ms
+'''
+    典型业务流周期集合（ms）；LCM=200ms，即调度超周期。
+    该集合用于覆盖车载TSN中不同实时性等级的周期业务：
+    5/10/20ms主要表示高实时TT业务，可对应控制指令、感知数据或融合结果；
+    100/200ms主要表示低频状态上报、诊断信息或非强实时控制类业务。
+    同一周期可对应多种业务类型，同一业务类型也可根据实时性需求配置不同周期。
+'''
 TYPICAL_PERIODS_MS = [5, 10, 20, 100, 200]
 
 # ── 离线调度参数（Chapter 3）────────────────────────────────────
-OFFLINE_BANDWIDTH_BPS = BW_BACKBONE_BPS   # Ch3使用骨干链路带宽计算传输时延
+OFFLINE_BANDWIDTH_BPS = BW_BACKBONE_BPS
 
-# RACFP链流划分权重（论文式3-x）
+# RACFP链流划分权重
 # W1+W2+W3 应归一化为1.0；优先级和帧大小各占40%，截止时间20%
 RACFP_LAMBDA = 0.5   # 依赖关系密度控制参数λ，用于控制协作/顺序依赖候选流对的抽样比例
 RACFP_W1     = 0.4   # 优先级相似性权重（TT流优先级差异越小越倾向合并）
 RACFP_W2     = 0.4   # 帧大小相似性权重（传输时延接近的流合并后GCL冲突更少）
 RACFP_W3     = 0.2   # 截止时间相似性权重（截止时间差异影响调度紧迫度）
 RACFP_CRITICAL_SINGLETON_GROUP_SIZE = 4
-RACFP_SINGLETON_DELAY_RATIO_THRESHOLD = 0.6
+RACFP_SINGLETON_DELAY_RATIO_THRESHOLD = 0.8
 RACFP_CRITICAL_SINGLETON_PRIORITY = 7
 RACFP_CRITICAL_SINGLETON_DEADLINE_MS = 10.0
-RACFP_CRITICAL_SINGLETON_MIN_HOPS = 3
+RACFP_CRITICAL_SINGLETON_MIN_HOPS = 4
 RACFP_CRITICAL_SINGLETON_SIZE_BYTES = 1000
 RACFP_RESTARTS_BY_FLOW_SIZE = {
     50: 3,
@@ -73,16 +78,18 @@ RACFP_DEFAULT_RESTARTS = 2
 
 DELTA_COLLAB_MS = 0.1   # 协作流同步时窗（ms）；rel=2的流需在0.1ms内同时到达目的端
 
-# 目标函数权重 F = W_P·5P + W_F·(1-SR)^0.5 + W_D·D_ratio
-# W_F最大（0.5）：优先提高调度成功率；W_P次之（0.3）：减少约束违反；W_D最小（0.2）：时延优化
+# 目标函数权重：F = W_D·D_ratio + W_F·Failure_rate + W_P·Penalty
+# 其中 D_ratio 为端到端时延比率，Failure_rate = sqrt(1 - SR)。
+# Penalty 由周期性/链路资源冲突、顺序性和协作性三类惩罚分别归一化后求和得到。
+# W_F最大（0.5）表示优先降低调度失败率；W_P次之（0.3）表示减少约束违反；W_D最小（0.2）表示兼顾时延优化。
 OBJ_W_PENALTY = 0.3   # 调度惩罚项权重（资源冲突+顺序约束+协作约束）
 OBJ_W_FAILURE = 0.5   # 调度失败率项权重；权重最大，确保算法首要目标是调度更多流
 OBJ_W_DELAY   = 0.2   # 端到端时延比率权重（成功流的delay/deadline均值）
 
 # 元启发式算法公共参数
-# 函数评估总次数 FEs = epoch × pop_size = 30×100 = 3000次（各算法统一预算，保证对比公平）
+# 函数评估总次数 FEs = epoch × pop_size = 30×100 = 3000次
 DEFAULT_EPOCH    = 30    # 迭代轮次；30轮在150流规模下约需15-30s，平衡精度与运行时间
-DEFAULT_POP_SIZE = 100   # 种群大小；100个粒子/个体覆盖250维解空间的基本多样性
+DEFAULT_POP_SIZE = 100   # 种群大小；100个粒子
 
 # PSO标准参数（对比基线）
 # c1=认知加速度（个体经验），c2=社会加速度（群体经验）；c1+c2≈3.0是经验值
@@ -95,18 +102,18 @@ PSO_PARAMS = {
     'w':  0.6,   # 惯性权重（固定）：控制粒子保留当前速度的比例
 }
 
-# IPSO改进参数（论文提出算法）
-# 改进1：w从w_max→w_min线性衰减，早期大w全局探索，后期小w局部精细搜索
-# 改进2：c1递减/c2递增，后期加强向全局最优收敛的倾向
-# 改进3：eta扰动因子，防止粒子陷入局部最优（早熟收敛）
+# IPSO改进参数
+# 改进1：自适应粒子初始化，位置按各流周期边界初始化，速度边界由 eta·(ub-lb) 确定
+# 改进2：动态惯性权重，w = w_min + (w_max-w_min)·cos(pi·t/(2T))，由全局探索平滑过渡到局部搜索
+# 改进3：综合学习策略，社会学习目标在全局最优 p_g 与随机粒子历史最优 p_j 之间切换
 IPSO_PARAMS = {
     'epoch':    DEFAULT_EPOCH,
     'pop_size': DEFAULT_POP_SIZE,
-    'c1':    1.2,   # 初始认知加速度（低于PSO，为c2上升留空间）
-    'c2':    2.0,   # 初始社会加速度（高于PSO，加强群体信息利用）
+    'c1':    1.2,   # 个体认知加速系数
+    'c2':    2.0,   # 综合学习加速系数
     'w_min': 0.2,   # 惯性权重下限（迭代末期精细搜索）
     'w_max': 0.7,   # 惯性权重上限（迭代初期广域探索）
-    'eta':   0.1,   # 随机扰动强度；0=无扰动退化为标准PSO，0.1为经验最优值
+    'eta':   0.1,   # 速度边界缩放系数，v_max = eta·(ub-lb)
 }
 
 # GSKA参数（Gaining-Sharing Knowledge Algorithm）
@@ -155,22 +162,26 @@ R_SUCCESS = 1.0    # 调度成功基础奖励
 R_FAIL    = -1.0   # 调度失败惩罚
 
 DELTA_COLLAB_US = 100   # 在线协作流同步时窗（μs）；对应离线的0.1ms
-CH4_DYNAMIC_TT_RATIO = 0.7
-CH4_DYNAMIC_BE_RATIO = 0.3
+CH4_DYNAMIC_TT_RATIO = 0.8       # burst场景中TT突发流比例
+CH4_DYNAMIC_BE_RATIO = 0.2       # burst场景中BE突发流比例
+CH4_FAILURE_LINK_RATIO = 0.7     # failure场景中链路故障比例
+CH4_FAILURE_NODE_RATIO = 0.3     # failure场景中节点故障比例
 
 # ── 实验规模配置 ─────────────────────────────────────────────────
 # data_generator.py的setup_all_datasets()和实验脚本会自动适配
-# CH3_FLOW_SIZES = [50, 100, 150, 200, 250, 300]   # Ch3对比实验的流集规模梯度
-# CH3_N_REPEAT   = 5                                # 重复次数；每次用不同seed生成dep_matrix
-CH3_FLOW_SIZES = [50, 100,]   # Ch3对比实验的流集规模梯度
-CH3_N_REPEAT   = 1                                # 重复次数；每次用不同seed生成dep_matrix
+# Formal setting:
+# CH3_FLOW_SIZES = [50, 100, 150, 200, 250, 300]
+# CH3_N_REPEAT = 5
+# Quick verification setting:
+CH3_FLOW_SIZES = [50, 100]
+CH3_N_REPEAT = 1
 
 # Ch3算法分组（用于实验脚本和可视化）
 # 直接基线：无RACFP预处理，对全量流一次性优化
 CH3_DIRECT_METHODS = ['IPSO', 'PSO', 'GSKA', 'IGWO', 'LB-KPR+GA']
 # RACFP融合：RACFP链流划分后逐组顺序优化（运行时间含RACFP）
 CH3_RACFP_METHODS  = ['RACFP+IPSO', 'RACFP+PSO', 'RACFP+GSKA', 'RACFP+IGWO']
-CH3_PROPOSED       = 'RACFP+IPSO'   # 论文提出算法，用于可视化标注
+CH3_PROPOSED       = 'RACFP+IPSO'   # Proposed offline method used in plots
 
 CH4_N_TRAIN_EPOCHS  = 2000   # RL训练轮次；2000轮在64步/轮下约12.8万次环境交互
 CH4_STEPS_PER_EPOCH = 64     # 每轮训练步数（环境交互次数）
@@ -178,13 +189,18 @@ CH4_N_STATIC_FLOWS  = 100    # 背景静态流数量（初始化SlotMatrix的基
 CH4_N_TEST_EVENTS   = 200    # 每次测试的动态事件数（突发流+故障）
 CH4_N_RUNS          = 5      # 独立运行次数（用于统计均值和标准差）
 
+# 第四章继承第三章调度结果的JSON路径。
+# 留空时，ch4_online_exp.py会使用随机/缓存静态流；填写后会读取第三章导出的
+# ch4_initial_state_*.json。若同时设置环境变量CH4_INITIAL_STATE，则环境变量优先。
+CH4_INITIAL_STATE_PATH = ""
+
 # ── 消融实验配置（Chapter 3：IPSO参数消融）──────────────────────
 # 用法示例：
 #   from config import ABLATION_CONFIGS, IPSO_PARAMS
 #   IPSO_PARAMS.update(ABLATION_CONFIGS['no_adaptive_w'])
 #   然后正常运行ch3_offline_exp.py
 ABLATION_CONFIGS = {
-    'baseline': {                              # 基准：完整IPSO，论文默认值
+    'baseline': {                              # 基准：完整IPSO
         'epoch': 30, 'pop_size': 100,
         'c1': 1.2, 'c2': 2.0, 'w_min': 0.2, 'w_max': 0.7, 'eta': 0.1,
     },

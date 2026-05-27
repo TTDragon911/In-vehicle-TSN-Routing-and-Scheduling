@@ -2,14 +2,10 @@
 车载TSN数据生成器
 
 功能：
-  1. 基于固定拓扑生成真实感的静态流集（含最短路径）→ CSV文件
+  1. 基于固定拓扑生成的静态流集（含最短路径）→ CSV文件
   2. 为不同规模（50/100/150/200/250/300条流）生成实验数据集
   3. 为在线调度实验生成带有依赖关系的初始静态流集
 
-生成的流参数符合：
-  - 论文表2-2/2-3的流量类别定义
-  - 论文表4-2的动态事件流量参数范围
-  - 各传感器的真实数据速率（毫米波雷达、摄像头、速度/高度传感器）
 """
 
 import os, sys, pandas as pd, numpy as np, networkx as nx
@@ -31,6 +27,13 @@ _GENERATED_DIR = os.path.join(_HERE, 'generated')
 
 
 def _shortest_path_safe(G, src, dst):
+    """
+    在当前拓扑上为业务流计算基础路由路径。
+
+    数据集生成阶段只为合法业务端点计算端到端路径；若端点组合在活动拓扑上不可达，
+    返回空路径，后续调度阶段会将该流视为不可调度输入。
+    """
+
     active = nx.DiGraph()
     active.add_nodes_from(G.nodes(data=True))
     for u, v, d in G.edges(data=True):
@@ -142,7 +145,7 @@ def generate_dep_matrix_csv(flows_df: pd.DataFrame, output_dir: str,
 def load_or_generate_flows(G, n: int = 100, seed: int = 42) -> list:
     """
     加载或随机生成在线调度用的静态流列表（dict格式，含path）。
-    优先从生成目录加载，不存在则临时生成。
+    优先从生成目录加载；若缓存不存在，则按需生成。
     """
     csv_path = os.path.join(_GENERATED_DIR, f'{n}flows', '1_flowset.csv')
 
@@ -170,7 +173,7 @@ def load_or_generate_flows(G, n: int = 100, seed: int = 42) -> list:
             })
         return flows
 
-    # 临时生成
+    # Cache miss: generate the requested static flow set on demand.
     flow_nodes = get_thesis_flow_nodes(G)
     rand_flows = generate_random_flows(
         n,
@@ -199,7 +202,7 @@ def load_or_generate_flows(G, n: int = 100, seed: int = 42) -> list:
 
 def setup_all_datasets(sizes=None):
     """
-    批量生成所有实验数据集（Chapter 3用）。
+    批量生成所有实验数据集（第三章用）。
     包含：流集CSV、拓扑CSV、依赖矩阵CSV
     """
     if sizes is None:
@@ -207,7 +210,7 @@ def setup_all_datasets(sizes=None):
             from config import CH3_FLOW_SIZES
             sizes = CH3_FLOW_SIZES
         except ImportError:
-            # 兜底规模必须和论文图3-7、图3-8一致；正常运行时优先读取 config.CH3_FLOW_SIZES。
+            # 正常运行时优先读取 config.CH3_FLOW_SIZES。
             sizes = [50, 100, 150, 200, 250, 300]
 
     # 拓扑CSV（所有规模共用同一拓扑）

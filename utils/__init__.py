@@ -1,9 +1,9 @@
 from .visualization import (
-    # Chapter 3
+    # 第三章
     plot_success_rate, plot_average_delay, plot_runtime,
     plot_convergence, plot_objective,
     plot_jitter, plot_bw_util, plot_deadline_viol,
-    # Chapter 4
+    # 第四章
     plot_ch4_success_rate, plot_ch4_e2e,
     plot_ch4_recovery, plot_ch4_inference,
     plot_ch4_jitter, plot_ch4_bw_util, plot_ch4_deadline_viol,

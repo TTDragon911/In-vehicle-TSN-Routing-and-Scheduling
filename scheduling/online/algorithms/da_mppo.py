@@ -27,7 +27,10 @@ import sys, os
 try:
     from tqdm import tqdm as _tqdm
 except ImportError:
-    def _tqdm(it, **kw): return it      # tqdm不可用时静默降级
+    def _tqdm(it, **kw):
+        """在 tqdm 不可用时保持可迭代接口不变。"""
+
+        return it      # tqdm不可用时静默降级
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))))
 from utils.progress import get_tqdm
@@ -105,7 +108,7 @@ def execute_schedule(flow_i: dict, k: int, delta: int,
 
 class DAMPPO(BaseOnlineScheduler):
     """
-    DA-MPPO在线调度器（论文提出算法）
+    DA-MPPO在线调度器
     """
 
     def __init__(self, seed: int = 42):
@@ -119,11 +122,14 @@ class DAMPPO(BaseOnlineScheduler):
         self.optimizer = optim.Adam(self.model.parameters(), lr=RL_LR)
 
     def _action_to_k_delta(self, action_idx: int) -> tuple:
+        """将一维动作编号解码为候选路径编号和时间偏移编号。"""
+
         return action_to_path_offset(action_idx, PHI_FIXED)
 
     def train(self, n_epochs: int = 500, steps_per_epoch: int = 64,
               ppo_iters: int = 4, static_flows: list = None,
-              dep_matrix: np.ndarray = None):
+              dep_matrix: np.ndarray = None, initial_slot=None,
+              initial_sched=None):
         """
         离线训练阶段（算法4-2 第1-14行）
 
@@ -143,7 +149,12 @@ class DAMPPO(BaseOnlineScheduler):
         if dep_matrix is None:
             dep_matrix = generate_dep_matrix(static_flows, seed=self.seed)
 
-        initial_slot, initial_sched = build_initial_slot_matrix(static_flows, self.G)
+        if initial_slot is None or initial_sched is None:
+            initial_slot, initial_sched = build_initial_slot_matrix(
+                static_flows, self.G)
+        else:
+            initial_slot = initial_slot.copy()
+            initial_sched = dict(initial_sched)
         flow_index     = {f['flow_id']: i for i, f in enumerate(static_flows)}
         reward_history = []
 
@@ -164,7 +175,8 @@ class DAMPPO(BaseOnlineScheduler):
 
             for _ in range(steps_per_epoch):
                 # 随机生成动态事件（突发TT流）
-                flow_i = generate_burst_tt_flow(dyn_counter, end_systems, self.rng)
+                flow_i = generate_burst_tt_flow(
+                    dyn_counter, end_systems, self.rng, graph=self.G)
                 dyn_counter += 1
                 epoch_tot  += 1
 

@@ -1,10 +1,10 @@
-"""Quick Chapter 3 run for the OMNeT++ GCL replay closed loop.
+"""用于 OMNeT++ GCL 回放闭环的第三章快速运行脚本。
 
-This script only runs the thesis proposed method:
-    50 flows + RACFP + IPSO + ch4_initial_state export
+该脚本仅运行论文提出方法：
+    50条流 + RACFP + IPSO + 第四章初始状态导出
 
-It is intentionally separate from ch3_offline_exp.py, because the full
-experiment runs all Chapter 3 comparison methods and all flow scales.
+该脚本与 ch3_offline_exp.py 分离，原因是完整实验需要遍历第三章
+所有对比方法和全部流规模；快速脚本用于调试第三章到第四章的衔接链路。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from experiments import ch3_offline_exp as ch3
 
 
 def _load_mealpy_classes():
-    """Load the bundled mealpy classes used by the Chapter 3 optimizers."""
+    """加载第三章优化器使用的本地 mealpy 类。"""
     root = Path(__file__).resolve().parents[2]
     mealpy_path = root.parent / "run" / "mealpy-3.0.1"
     if str(mealpy_path) not in sys.path:
@@ -39,13 +39,15 @@ def _load_mealpy_classes():
 
 
 def main() -> None:
+    """运行50条流规模下的 RACFP+IPSO 快速实验并导出第四章初始状态。"""
+
     n_flows = 50
     seed = 42
 
     Problem, FloatVar = _load_mealpy_classes()
 
     print("=" * 78)
-    print("Quick Chapter 3: 50 flows, RACFP+IPSO only")
+    print("第三章快速运行：50条流，仅运行 RACFP+IPSO")
     print("=" * 78)
 
     flows_df, rel_mat = ch3._load_flows(n_flows, seed)

@@ -24,7 +24,6 @@
   SW_i   ↔  终端设备  (接入链路)
 
 物理参数（仿真要素）：
-  - 链路带宽：骨干1 Gbps，接入1 Gbps（符合802.3bp/cg车载以太网标准）
   - 传播延迟：约0.005μs/m（铜缆，约0.5×光速）
   - 节点处理延迟：交换机 ~2μs（符合车规级TSN芯片规格）
   - 接口优先级队列：8个（IEEE 802.1Q优先级0-7）
@@ -195,7 +194,7 @@ def get_controller_nodes(G: nx.DiGraph) -> list:
 
 
 def get_control_sources(G: nx.DiGraph) -> list:
-    """控制流源节点：只能从 ECU/ZCU 或 VCC 发出。"""
+    """控制流源节点：只能从 ZCU 或 VCC 发出。"""
     return [VCC] + get_ecu_nodes(G)
 
 
@@ -209,7 +208,7 @@ def get_thesis_flow_nodes(G: nx.DiGraph) -> list:
 
     允许 VCC 作为
     源/目的，并允许 ZCU 参与控制相关通信。具体控制流再由 flow_model 施加
-    ECU/VCC -> 控制器 的方向约束。
+    VCC -> 控制器 的方向约束。
 
     """
     nodes = [VCC] + get_end_systems(G) + get_ecu_nodes(G)

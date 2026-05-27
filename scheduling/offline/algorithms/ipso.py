@@ -2,11 +2,11 @@
 IPSO：改进粒子群优化算法（论文提出算法）
 
 与标准PSO的改进点（论文第三章）：
-  1. 自适应惯性权重：w从w_max线性下降到w_min（平衡全局与局部探索）
-  2. 动态学习因子：c1从初始值递减，c2相应递增（收敛后期加强社会学习）
-  3. 速度扰动机制（eta参数）：避免早熟收敛
+  1. 自适应粒子初始化：按各业务流周期边界初始化位置，并设置速度边界
+  2. 动态惯性权重：采用余弦递减策略，平衡全局探索与局部搜索
+  3. 综合学习策略：社会学习目标在全局最优与随机粒子历史最优之间切换
 
-依赖：mealpy库中的ImprovedPSO
+依赖：本地mealpy库中的ImprovedPSO。该类已实现上述三项机制。
 """
 
 import time
@@ -24,7 +24,7 @@ from config import IPSO_PARAMS
 class IPSOScheduler(BaseOfflineScheduler):
     """
     IPSO（改进PSO）调度算法封装。
-    参数：epoch, pop_size, c1, c2, w_min, w_max, eta
+    参数：epoch, pop_size, c1, c2, w_min, w_max, eta。
     """
 
     def __init__(self, **kwargs):
@@ -32,6 +32,13 @@ class IPSOScheduler(BaseOfflineScheduler):
         super().__init__(name='IPSO', **params)
 
     def solve(self, problem) -> tuple:
+        """
+        调用改进 PSO 求解发送偏移量优化问题。
+
+        problem 的每个维度对应一条业务流在自身周期内的发送偏移量。返回值保持
+        离线算法统一接口：最优解向量、目标函数值和实际搜索耗时。
+        """
+
         try:
             from mealpy.swarm_based.PSO import ImprovedPSO
         except ImportError:

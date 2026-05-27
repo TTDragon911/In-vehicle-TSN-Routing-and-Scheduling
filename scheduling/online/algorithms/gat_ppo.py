@@ -7,7 +7,10 @@ import sys, os
 try:
     from tqdm import tqdm as _tqdm
 except ImportError:
-    def _tqdm(it, **kw): return it
+    def _tqdm(it, **kw):
+        """在 tqdm 不可用时保持训练循环可迭代。"""
+
+        return it
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))))
 from utils.progress import get_tqdm
@@ -21,6 +24,8 @@ from scheduling.online.time_offset import action_to_path_offset, offset_index_to
 
 
 class GATLayer(nn.Module):
+    """单层图注意力网络，用于从拓扑邻接关系提取结构特征。"""
+
     def __init__(self, in_dim, out_dim, n_heads=4):
         super().__init__()
         self.n_heads = n_heads
@@ -29,6 +34,8 @@ class GATLayer(nn.Module):
         self.a = nn.Linear(2 * self.hd, 1, bias=False)
 
     def forward(self, x, adj):
+        """根据节点特征和邻接矩阵计算注意力聚合后的节点表示。"""
+
         N, h = x.size(0), self.W(x).view(x.size(0), self.n_heads, self.hd)
         h_i  = h.unsqueeze(1).expand(N, N, self.n_heads, self.hd)
         h_j  = h.unsqueeze(0).expand(N, N, self.n_heads, self.hd)
@@ -40,6 +47,8 @@ class GATLayer(nn.Module):
 
 
 class _GATPPONet(nn.Module):
+    """GAT-PPO 基线网络，将拓扑图嵌入与依赖特征输入 PPO 头。"""
+
     def __init__(self, node_feat=4, action_dim=ACTION_DIM, gat_out=32, heads=4):
         super().__init__()
         hd = gat_out * heads
@@ -51,6 +60,8 @@ class _GATPPONet(nn.Module):
                                     nn.Linear(128, 1))
 
     def _adj(self, G, n):
+        """从当前活动拓扑构造 GAT 使用的邻接矩阵。"""
+
         adj = torch.zeros(n, n)
         for u, v, d in G.edges(data=True):
             if u < n and v < n and not d.get('failed', False):
@@ -58,6 +69,8 @@ class _GATPPONet(nn.Module):
         return adj
 
     def _feats(self, G, n):
+        """构造节点类型和度数归一化组成的轻量节点特征。"""
+
         f = torch.zeros(n, 4)
         for nd, d in G.nodes(data=True):
             if nd >= n: continue
@@ -68,12 +81,16 @@ class _GATPPONet(nn.Module):
         return f
 
     def forward(self, G, s_dep, n=TOPO_DIM):
+        """输出图级拓扑嵌入与依赖特征拼接后的策略输入。"""
+
         adj  = self._adj(G, n)
         feat = self._feats(G, n)
         h    = self.gat2(self.gat1(feat, adj), adj).mean(0, keepdim=True)
         return torch.cat([h, s_dep.unsqueeze(0)], dim=-1)
 
     def get_action(self, G, s_dep, greedy=False, n=TOPO_DIM):
+        """根据图嵌入策略分布采样或贪心选择动作。"""
+
         x     = self.forward(G, s_dep, n)
         probs = F.softmax(self.actor(x), -1)
         a     = probs.argmax(-1) if greedy else torch.distributions.Categorical(probs).sample()
@@ -83,6 +100,8 @@ class _GATPPONet(nn.Module):
 
 
 class GATPPOBaseline(BaseOnlineScheduler):
+    """图注意力 PPO 对比算法，用于评估显式拓扑编码的影响。"""
+
     def __init__(self, seed=42):
         super().__init__(name='GAT-PPO', seed=seed)
         self.K     = K_PATHS
@@ -90,9 +109,14 @@ class GATPPOBaseline(BaseOnlineScheduler):
         self.opt   = optim.Adam(self.model.parameters(), lr=RL_LR)
         self.n_nodes = TOPO_DIM
 
-    def _ak(self, a): return action_to_path_offset(a, PHI_FIXED)
+    def _ak(self, a):
+        """将一维动作编号解码为路径编号和偏移编号。"""
+
+        return action_to_path_offset(a, PHI_FIXED)
 
     def _dep_vec(self, flow_i, dep_matrix, flow_index):
+        """从 DEP 矩阵中提取当前流的依赖比例特征。"""
+
         s = np.zeros(DEP_DIM, dtype=np.float32)
         fi = flow_index.get(flow_i['flow_id'], -1)
         if fi >= 0 and dep_matrix is not None and fi < dep_matrix.shape[0]:
@@ -103,7 +127,10 @@ class GATPPOBaseline(BaseOnlineScheduler):
         return torch.tensor(s, dtype=torch.float32)
 
     def train(self, n_epochs=500, steps_per_epoch=64, ppo_iters=4,
-              static_flows=None, dep_matrix=None):
+              static_flows=None, dep_matrix=None, initial_slot=None,
+              initial_sched=None):
+        """在第三章初始时隙占用上训练 GAT-PPO 基线。"""
+
         from scheduling.online.slot_matrix import build_initial_slot_matrix
         from scheduling.offline.dep_matrix import generate_dep_matrix
         from data.data_generator import load_or_generate_flows
@@ -117,7 +144,10 @@ class GATPPOBaseline(BaseOnlineScheduler):
             dep_matrix = generate_dep_matrix(static_flows, seed=self.seed)
         fi = {f['flow_id']: i for i, f in enumerate(static_flows)}
         es = get_end_systems(self.G)
-        initial_slot, _ = build_initial_slot_matrix(static_flows, self.G)
+        if initial_slot is None:
+            initial_slot, _ = build_initial_slot_matrix(static_flows, self.G)
+        else:
+            initial_slot = initial_slot.copy()
         cnt = 10000
 
         pbar = _tqdm(range(n_epochs), desc='[GAT-PPO]', unit='ep',
@@ -126,7 +156,8 @@ class GATPPOBaseline(BaseOnlineScheduler):
             slot = initial_slot.copy()
             buf = {'dv':[],'a':[],'lp':[],'v':[],'r':[],'d':[]}
             for _ in range(steps_per_epoch):
-                flow_i = generate_burst_tt_flow(cnt, es, self.rng); cnt += 1
+                flow_i = generate_burst_tt_flow(
+                    cnt, es, self.rng, graph=self.G); cnt += 1
                 dv     = self._dep_vec(flow_i, dep_matrix, fi)
                 cps    = self._get_candidate_paths(flow_i, self.K)
                 a, lp, v = self.model.get_action(self.G, dv, n=self.n_nodes)
@@ -171,6 +202,8 @@ class GATPPOBaseline(BaseOnlineScheduler):
 
     def online_inference(self, target_flows, dep_matrix, flow_index,
                          slot_matrix, scheduled_info, failed_edge=None):
+        """对在线到达流执行 GAT-PPO 贪心推理并尝试调度。"""
+
         self.model.eval()
         if failed_edge:
             from network.topology import mark_link_failed

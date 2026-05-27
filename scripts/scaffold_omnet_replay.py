@@ -1,17 +1,14 @@
-"""Scaffold the minimal OMNeT++ replay project for the thesis TSN experiments.
+"""生成OMNeT++轻量TSN回放仿真项目文件。
 
-This script writes the OMNeT++ files into the IDE-created ``VehicleTSNReplay``
-project.  It intentionally keeps the first closed loop simple:
+脚本会向IDE中创建好的``VehicleTSNReplay``项目写入NED、C++和配置文件。
+当前闭环保持为轻量事件级模型：
 
-1. The NED network shows the 25-node in-vehicle topology used in the thesis.
-2. A C++ controller reads the exported Python CSV files.
-3. The controller injects packets at their source nodes; the nodes enqueue
-   packets per output port and priority, then transmit them when the exported
-   GCL windows allow the next hop.
+1. NED网络展示项目使用的25节点车载拓扑。
+2. C++控制器读取Python导出的CSV文件。
+3. 控制器在源节点注入数据包；节点按端口和优先级入队，并在GCL窗口允许时逐跳发送。
 
-The real INET queue/gate model can then be added on top of the same input
-files.  Keeping this first step small makes it much easier to debug whether
-the Python export and OMNeT project wiring are correct.
+后续可以在相同输入文件基础上进一步接入INET队列与门控模型。当前版本优先保证
+Python导出、OMNeT工程连接和事件级回放逻辑清晰可验证。
 """
 
 from __future__ import annotations
@@ -34,17 +31,16 @@ PACKAGE_NED = """package vehicletsnreplay;
 TSN_REPLAY_NODE_NED = """package vehicletsnreplay;
 
 //
-// 论文车辆 TSN 拓扑中的一个逻辑节点。
+// 车载TSN拓扑中的逻辑节点。
 //
-// 第一阶段中，节点主要用于在 Qtenv 中展示 25 节点拓扑结构；实际流量回放由
-// CsvReplayController 读取 Python 导出的 flows/routes/gcl CSV 后完成。
-// 后续如果要接入 INET 的以太网队列、门控和转发模块，可以从这里逐步替换。
-//
+// 当前阶段中，节点主要用于在Qtenv中展示25节点拓扑结构；实际流量回放由
+// CsvReplayController读取Python导出的flows/routes/gcl CSV后完成。
+// 后续如需接入INET以太网队列、门控和转发模块，可从这里逐步替换。
 simple TsnReplayNode
 {
     parameters:
-        int nodeId;          // 与 Python 拓扑中的 node_id 保持一致
-        string nodeLabel;    // 例如 VCC、ZCU_FR、SW_FR、Camera_FR
+        int nodeId;          // 与Python拓扑中的node_id保持一致
+        string nodeLabel;    // 例如VCC、ZCU_FR、SW_FR、Camera_FR
         string nodeType;     // VCC / ZCU / Switch / EndSystem
         @display("i=device/pc");
     gates:
@@ -726,19 +722,17 @@ void TsnReplayNode::finish()
 CSV_REPLAY_CONTROLLER_NED = """package vehicletsnreplay;
 
 //
-// CSV 回放控制器。
+// CSV回放控制器。
 //
-// 它读取第三章导出的 flows.csv、routes.csv、gcl.csv，对每条流按照导出的路径
-// 计算逻辑端到端传输时延，并输出 scalar/vector 结果。这里先不引入真实队列和
-// 门控阻塞，目的是先验证 Python 结果能被 OMNeT 工程稳定读取并复现实验拓扑。
-//
+// 控制器读取第三章导出的flows.csv、routes.csv和gcl.csv，按导出的路径和
+// GCL窗口注入回放数据包，并记录OMNeT++ scalar/vector统计结果。
 simple CsvReplayController
 {
     parameters:
         string flowsFile;
         string routesFile;
         string gclFile;
-        double linkRateBps = default(100000000);  // 100 Mbps, matching the Chapter 3 GCL export
+        double linkRateBps = default(100000000);  // 100 Mbps，与第三章GCL导出配置一致
         bool verbose = default(true);
         @display("i=block/control");
 }
@@ -748,14 +742,13 @@ simple CsvReplayController
 VEHICLE_TSN_REPLAY_NED = """package vehicletsnreplay;
 
 //
-// 25-node in-vehicle TSN topology used by the thesis experiments.
+// 25-node in-vehicle TSN topology used by the experiments.
 //
-// The submodule names are intentionally the same as the thesis topology labels
-// so that Qtenv can be used directly in the defense/demo:
+// 子模块名称与拓扑标签保持一致，便于在Qtenv中直接展示：
 //   VCC
 //   ZCU_FR, ZCU_MR, ZCU_RR, ZCU_FL, ZCU_ML, ZCU_RL
 //   SW_FR, SW_MR, SW_RR, SW_RL, SW_ML, SW_FL
-//   Camera/Sensor/Actuator end systems
+//   Camera/Sensor/Actuator端系统
 //
 network VehicleTsnReplay
 {
@@ -808,7 +801,7 @@ network VehicleTsnReplay
         Sensor_RL_1: TsnReplayNode { parameters: nodeId = 24; nodeLabel = "Sensor_RL_1"; nodeType = "EndSystem"; @display("p=90,495;i=device/cpu"); }
 
     connections allowunconnected:
-        // VCC to zone controllers.
+        // VCC到区域控制器链路。
         VCC.ethg++ <--> TsnLink <--> ZCU_FR.ethg++;
         VCC.ethg++ <--> TsnLink <--> ZCU_MR.ethg++;
         VCC.ethg++ <--> TsnLink <--> ZCU_RR.ethg++;
@@ -816,7 +809,7 @@ network VehicleTsnReplay
         VCC.ethg++ <--> TsnLink <--> ZCU_ML.ethg++;
         VCC.ethg++ <--> TsnLink <--> ZCU_FL.ethg++;
 
-        // Zone controllers to local switches.
+        // 区域控制器到本地交换机链路。
         ZCU_FR.ethg++ <--> TsnLink <--> SW_FR.ethg++;
         ZCU_MR.ethg++ <--> TsnLink <--> SW_MR.ethg++;
         ZCU_RR.ethg++ <--> TsnLink <--> SW_RR.ethg++;
@@ -824,7 +817,7 @@ network VehicleTsnReplay
         ZCU_ML.ethg++ <--> TsnLink <--> SW_ML.ethg++;
         ZCU_RL.ethg++ <--> TsnLink <--> SW_RL.ethg++;
 
-        // Switch ring backbone.
+        // 交换机环形骨干链路。
         SW_FR.ethg++ <--> TsnLink <--> SW_MR.ethg++;
         SW_MR.ethg++ <--> TsnLink <--> SW_RR.ethg++;
         SW_RR.ethg++ <--> TsnLink <--> SW_RL.ethg++;
@@ -832,7 +825,7 @@ network VehicleTsnReplay
         SW_ML.ethg++ <--> TsnLink <--> SW_FL.ethg++;
         SW_FL.ethg++ <--> TsnLink <--> SW_FR.ethg++;
 
-        // End-system access links.
+        // 端系统接入链路。
         SW_FR.ethg++ <--> TsnLink <--> Camera_FR.ethg++;
         SW_FR.ethg++ <--> TsnLink <--> Sensor_FR_1.ethg++;
         SW_FR.ethg++ <--> TsnLink <--> Sensor_FR_2.ethg++;
@@ -1312,7 +1305,7 @@ OMNETPP_INI = """[General]
 network = vehicletsnreplay.VehicleTsnReplay
 sim-time-limit = 250ms
 
-# Store OMNeT results under the project-level results directory.
+# 将OMNeT++结果保存到项目级results目录。
 result-dir = ../results
 output-scalar-file = ${resultdir}/VehicleTSNReplay-${datetimef}-${runnumber}.sca
 output-vector-file = ${resultdir}/VehicleTSNReplay-${datetimef}-${runnumber}.vec
@@ -1324,7 +1317,7 @@ output-vector-file = ${resultdir}/VehicleTSNReplay-${datetimef}-${runnumber}.vec
 *.controller.verbose = true
 
 [Config TopologyFigure]
-description = "Topology-only network for paper figure export; no replay controller"
+description = "Topology-only network for figure export; no replay controller"
 network = vehicletsnreplay.VehicleTsnTopologyFigure
 sim-time-limit = 0s
 """
@@ -1332,42 +1325,42 @@ sim-time-limit = 0s
 
 README = """# VehicleTSNReplay
 
-This OMNeT++ project is a lightweight event-level TSN validation model for the
-thesis experiments.
+本OMNeT++项目用于对TSN调度结果进行轻量事件级验证。
 
-Current closed loop:
+当前闭环流程：
 
-1. Python Chapter 3 exports `input/flows.csv`, `input/routes.csv`, `input/gcl.csv`.
-2. `VehicleTsnReplay.ned` shows the 25-node in-vehicle topology.
-3. `CsvReplayController` reads the CSV files and injects one replay packet per
-   scheduled flow.
-4. `TsnReplayNode` performs hop-by-hop forwarding with per-output-port priority
-   queues, GCL-controlled dequeue, datarate-channel transmission delay, and
-   scalar/vector statistics.
-5. OMNeT++ records delivery, deadline, GCL, queueing, transmission, and
-   end-to-end delay statistics under `results/`.
+1. Python第三章实验导出`input/flows.csv`、`input/routes.csv`和`input/gcl.csv`。
+2. `VehicleTsnReplay.ned`展示25节点车载网络拓扑。
+3. `CsvReplayController`读取CSV文件，并为每条已调度业务流注入一个回放数据包。
+4. `TsnReplayNode`执行逐跳转发，包含输出端口优先级队列、GCL门控出队、
+   datarate信道传输时延以及scalar/vector统计。
+5. OMNeT++在`results/`目录下记录送达、截止期、GCL、排队、传输和端到端
+   时延等统计结果。
 
-This is still intentionally lighter than a full INET IEEE 802.1Qbv protocol
-stack.  Its purpose is to validate that the thesis routes and GCL windows are
-executable in an OMNeT++ discrete-event network model with explicit packet,
-queue, gate, and link-timing behavior.
+该模型仍然轻于完整INET IEEE 802.1Qbv协议栈。其主要作用是验证Python导出的
+路由和GCL窗口能否在OMNeT++离散事件网络模型中，以明确的数据包、队列、门控
+和链路时延行为完成回放。
 """
 
 
 def write_text(path: Path, content: str) -> None:
+    """写出 OMNeT++ 工程文件，统一使用 LF 换行和 UTF-8 编码。"""
+
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as f:
         f.write(content)
 
 
 def main() -> None:
+    """生成或更新用于回放第三章 GCL 的轻量级 OMNeT++ 工程骨架。"""
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", type=Path, default=DEFAULT_PROJECT)
     args = parser.parse_args()
 
     project = args.project
     if not project.exists():
-        raise SystemExit(f"OMNeT project does not exist: {project}")
+        raise SystemExit(f"OMNeT++项目不存在: {project}")
 
     input_dir = project / "input"
     required_inputs = [
@@ -1379,7 +1372,7 @@ def main() -> None:
     ]
     missing = [name for name in required_inputs if not (input_dir / name).exists()]
     if missing:
-        raise SystemExit(f"Missing exported input files: {missing}")
+        raise SystemExit(f"缺少已导出的输入文件: {missing}")
 
     write_text(project / "src" / "package.ned", PACKAGE_NED)
     write_text(project / "src" / "TsnReplayNode.ned", TSN_REPLAY_NODE_NED)
@@ -1393,8 +1386,8 @@ def main() -> None:
     write_text(project / "simulations" / "omnetpp.ini", OMNETPP_INI)
     write_text(project / "README.md", README)
 
-    print(f"Scaffolded OMNeT replay project at: {project}")
-    print("Generated:")
+    print(f"已生成OMNeT++回放项目文件: {project}")
+    print("生成文件：")
     for rel in [
         "src/package.ned",
         "src/TsnReplayNode.ned",

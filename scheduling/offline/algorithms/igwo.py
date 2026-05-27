@@ -10,11 +10,15 @@ from config import IGWO_PARAMS
 
 
 class IGWOScheduler(BaseOfflineScheduler):
+    """IGWO 离线调度基线，用于检验不同元启发式优化器的调度效果。"""
+
     def __init__(self, **kwargs):
         params = {**IGWO_PARAMS, **kwargs}
         super().__init__(name='IGWO', **params)
 
     def solve(self, problem) -> tuple:
+        """使用 ImprovedGWO 搜索满足 GCL 约束的发送偏移量。"""
+
         try:
             from mealpy.swarm_based.IGWO import ImprovedGWO
         except ImportError:

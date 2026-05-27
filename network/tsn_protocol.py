@@ -32,7 +32,6 @@ class EthernetFrame:
     在TSN中，每条流对应一类周期性以太网帧：
       - 帧包含源/目的MAC、VLAN标签（含PCP优先级位）和有效载荷
       - 帧大小 = payload + ETH_OVERHEAD_BYTES
-      - 在1Gbps链路上，最大帧(1522B含VLAN)传输耗时约12.2μs
     """
     payload_bytes: int      # 有效载荷（应用数据）
     priority: int = 0       # IEEE 802.1Q PCP（0-7），越高越优先
@@ -46,6 +45,8 @@ class EthernetFrame:
 
     @property
     def total_bits(self) -> int:
+        """返回实际参与链路传输时间计算的总 bit 数。"""
+
         return self.total_bytes * 8
 
     def transmission_time_us(self, bandwidth_bps: int = BW_BACKBONE_BPS) -> float:
@@ -141,6 +142,8 @@ class GCLEntry:
 
     @property
     def duration_ms(self) -> float:
+        """返回该门控窗口的持续时间，单位为 ms。"""
+
         return self.end_ms - self.start_ms
 
 
@@ -158,6 +161,8 @@ class GCLSchedule:
         self._link_schedule: Dict[Tuple, List] = {}
 
     def add_entry(self, entry: GCLEntry) -> None:
+        """追加一条 GCL 记录，并同步维护按链路索引的占用表。"""
+
         self._entries.append(entry)
         key = (entry.link_u, entry.link_v)
         self._link_schedule.setdefault(key, []).append(
@@ -173,15 +178,21 @@ class GCLSchedule:
         return False
 
     def get_entries(self) -> List[GCLEntry]:
+        """返回当前调度表中的全部 GCL 条目副本。"""
+
         return list(self._entries)
 
     def to_list(self) -> List[dict]:
+        """转换为实验结果与脚本导出使用的字典列表格式。"""
+
         return [{'flow_id': e.flow_id, 'start_segment': e.link_u,
                  'end_segment': e.link_v,
                  'start_time_ms': e.start_ms, 'end_time_ms': e.end_ms}
                 for e in self._entries]
 
     def get_scheduled_flow_ids(self) -> set:
+        """返回至少拥有一个 GCL 窗口的业务流编号集合。"""
+
         return {e.flow_id for e in self._entries}
 
     def link_utilization(self, u: int, v: int, lcm_ms: float) -> float:
@@ -197,7 +208,7 @@ def calc_e2e_delay_ms(path: List[int], payload_bytes: int,
     计算流的端到端延迟（ms）。
 
     包含：传输延迟 + 传播延迟 + 节点处理延迟
-    注意：此处传播延迟和处理延迟以ms为单位
+    注意：链路属性中的传播延迟和处理延迟以微秒为单位，函数内部统一换算为 ms。
     """
     total_delay_ms = 0.0
     for i in range(len(path) - 1):
@@ -220,12 +231,17 @@ def calc_e2e_delay_ms(path: List[int], payload_bytes: int,
 def verify_gcl_schedule(gcl: GCLSchedule, flows_df,
                         bandwidth_bps: int, lcm_ms: float) -> dict:
     """
-    GCL调度结果验证。
-    检查：时隙冲突、截止时间满足、最小帧间隙。
+    GCL调度结果的基础一致性验证。
+
+    当前函数仅检查同一有向链路上的时间窗口重叠，并统计已调度流数量与
+    GCL条目数量。第三章论文实验中的完整约束检查（逐跳时序、截止时间、
+    依赖关系与超周期边界）由 scheduling.offline.gcl_optimizer 中的
+    validate_gcl_constraints 和指标采集逻辑完成，避免在此处形成重复且
+    口径不一致的验证实现。
 
     Returns:
-        {'n_conflicts': int, 'n_deadline_violations': int,
-         'link_utilizations': dict}
+        {'n_conflicts': int, 'scheduled_flows': int,
+         'total_gcl_entries': int}
     """
     n_conflicts = 0
     check_schedule: Dict[Tuple, List] = {}

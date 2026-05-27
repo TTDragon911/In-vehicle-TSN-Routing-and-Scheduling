@@ -8,7 +8,7 @@
   rel = -1 : 逆顺序依赖（flow_j 必须在 flow_i 开始前完成）
   rel = 2  : 协作依赖（flow_i 与 flow_j 需在Δt内同步到达目的节点）
 
-生成规则（参考论文算法3-1）：
+生成规则：
   - 协作依赖（rel=2）：目的节点相同的流，表示多路传感数据需融合处理
     当 2 ≤ S_des < 4 时，选2条流建立协作关系
     当 S_des ≥ 4 时，选 λ·S_des 条流建立协作关系
@@ -81,8 +81,9 @@ def generate_dep_matrix(
         return relationship_matrix
 
     # ── 业务链模板化依赖 ────────────────────────────────────────
-    # 不再把所有 same-dst / dst-to-src 候选全局连边，而是按“融合输入 + 后续控制”
-    # 的小业务任务建 DEP。这样每个任务形成一条短链，未进入任务的流保持独立。
+    """ 
+        按“融合输入 + 后续控制”的小业务任务建 DEP。这样每个任务形成一条短链，未进入任务的流保持独立。
+    """
     dst_groups = defaultdict(list)
     outgoing_by_src = defaultdict(list)
     for idx, (src, dst) in enumerate(zip(srcs, dsts)):
@@ -93,9 +94,13 @@ def generate_dep_matrix(
     max_dep_per_flow = 2
 
     def _can_use(idx: int) -> bool:
+        """限制单条流参与的依赖数量，避免 DEP 图退化为过密连接。"""
+
         return used_count[idx] < max_dep_per_flow
 
     def _mark(*idxs: int) -> None:
+        """记录已写入依赖的流编号，用于控制依赖矩阵稀疏度。"""
+
         for idx in idxs:
             used_count[idx] += 1
 

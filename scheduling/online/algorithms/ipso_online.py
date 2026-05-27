@@ -1,7 +1,7 @@
 """
 IPSO在线自适应调度（对比算法）
 
-将Chapter 3的离线IPSO静态调度应用于在线场景：
+将第三章的离线IPSO静态调度思想应用于在线场景：
 每次动态事件触发后，重新对目标流执行完整IPSO优化。
 与DA-MPPO的区别：无预训练参数，每次事件独立求解，时延较高。
 """
@@ -33,6 +33,13 @@ class IPSOOnlineBaseline(BaseOnlineScheduler):
 
     def online_inference(self, target_flows, dep_matrix, flow_index,
                          slot_matrix, scheduled_info, failed_edge=None) -> dict:
+        """
+        对每个在线目标流重新执行小规模 IPSO 搜索。
+
+        该基线不进行神经网络预训练，而是在事件到达后即时搜索可行偏移量，因此
+        可作为在线推理时延较高但无需训练的启发式对照。
+        """
+
         if failed_edge:
             from network.topology import mark_link_failed
             mark_link_failed(self.G, *failed_edge)
@@ -71,6 +78,8 @@ class IPSOOnlineBaseline(BaseOnlineScheduler):
                 from mealpy.utils.space import FloatVar
 
                 def obj(solution):
+                    """评价候选偏移量是否与当前 SlotMatrix 发生链路冲突。"""
+
                     delta = int(solution[0])
                     cur = float(delta)
                     for i in range(len(path)-1):

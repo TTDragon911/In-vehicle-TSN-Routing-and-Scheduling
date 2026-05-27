@@ -36,22 +36,28 @@ METHOD_STYLES = {
 
 
 def _style(method):
+    """读取算法的统一绘图样式，未知方法使用默认灰色样式。"""
+
     return METHOD_STYLES.get(method, {'color': 'gray', 'marker': 'x',
                                        'linestyle': '-', 'lw': 1.5, 'label': method})
 
 
 def _save(fig, path):
+    """保存图像并关闭 figure，避免批量绘图时占用过多内存。"""
+
     fig.savefig(path, dpi=150, bbox_inches='tight')
     plt.close(fig)
 
 
 # ══════════════════════════════════════════════════════════════════
-# Chapter 3 — 离线调度
+# 第三章：离线调度
 # ══════════════════════════════════════════════════════════════════
 
 def _ch3_errorbar(all_results, methods, flow_sizes, metric,
                    xlabel, ylabel, title, filename, out_dir,
                    ylim=None):
+    """绘制第三章随流规模变化的均值和标准差误差线图。"""
+
     fig, ax = plt.subplots(figsize=(8, 5))
     for m in methods:
         ys    = [np.mean([r[metric] for r in all_results[n][m]]) for n in flow_sizes]
@@ -70,6 +76,8 @@ def _ch3_errorbar(all_results, methods, flow_sizes, metric,
 
 
 def plot_success_rate(all_results, methods, flow_sizes, out_dir):
+    """绘制第三章调度成功率对比图。"""
+
     _ch3_errorbar(all_results, methods, flow_sizes,
                   'success_rate', '流数量 (N)', '调度成功率',
                   '不同流规模下的调度成功率对比', 'success_rate.png',
@@ -77,18 +85,24 @@ def plot_success_rate(all_results, methods, flow_sizes, out_dir):
 
 
 def plot_average_delay(all_results, methods, flow_sizes, out_dir):
+    """绘制第三章平均端到端时延对比图。"""
+
     _ch3_errorbar(all_results, methods, flow_sizes,
                   'avg_delay_ms', '流数量 (N)', '平均端到端时延 (ms)',
                   '不同流规模下的平均E2E时延对比', 'average_delay.png', out_dir)
 
 
 def plot_jitter(all_results, methods, flow_sizes, out_dir):
+    """绘制第三章端到端时延抖动对比图。"""
+
     _ch3_errorbar(all_results, methods, flow_sizes,
                   'jitter_ms', '流数量 (N)', '时延抖动 (ms)',
                   '不同流规模下的时延抖动对比', 'jitter.png', out_dir)
 
 
 def plot_bw_util(all_results, methods, flow_sizes, out_dir):
+    """绘制第三章带宽利用率对比图。"""
+
     _ch3_errorbar(all_results, methods, flow_sizes,
                   'bw_util', '流数量 (N)', '带宽利用率',
                   '不同流规模下的带宽利用率对比', 'bw_util.png',
@@ -96,6 +110,8 @@ def plot_bw_util(all_results, methods, flow_sizes, out_dir):
 
 
 def plot_deadline_viol(all_results, methods, flow_sizes, out_dir):
+    """绘制第三章 deadline 违反率对比图。"""
+
     _ch3_errorbar(all_results, methods, flow_sizes,
                   'deadline_viol', '流数量 (N)', '截止时间违反率',
                   '不同流规模下的截止时间违反率对比',
@@ -103,6 +119,8 @@ def plot_deadline_viol(all_results, methods, flow_sizes, out_dir):
 
 
 def plot_runtime(all_results, methods, flow_sizes, out_dir):
+    """绘制第三章算法运行时间随流规模变化的曲线。"""
+
     fig, ax = plt.subplots(figsize=(8, 5))
     for m in methods:
         ys = [np.mean([r['runtime_s'] for r in all_results[n][m]]) for n in flow_sizes]
@@ -118,6 +136,8 @@ def plot_runtime(all_results, methods, flow_sizes, out_dir):
 
 
 def plot_objective(all_results, methods, flow_sizes, out_dir):
+    """绘制第三章目标函数值柱状对比图。"""
+
     fig, ax = plt.subplots(figsize=(8, 5))
     x = np.arange(len(flow_sizes)); w = 0.8 / len(methods)
     for i, m in enumerate(methods):
@@ -147,11 +167,13 @@ def plot_convergence(conv_data: dict, out_dir: str):
 
 
 # ══════════════════════════════════════════════════════════════════
-# Chapter 4 — 在线动态调度
+# 第四章：在线动态调度
 # ══════════════════════════════════════════════════════════════════
 
 def _ch4_bar(all_results, methods, scenarios, metric, ylabel, title,
               filename, out_dir, scale=1.0, ylim=None):
+    """绘制第四章不同场景下的分组柱状图，并包含标准差误差线。"""
+
     x  = np.arange(len(scenarios)); w = 0.8 / len(methods)
     fig, ax = plt.subplots(figsize=(7, 5))
     for i, m in enumerate(methods):
@@ -178,35 +200,47 @@ def _ch4_bar(all_results, methods, scenarios, metric, ylabel, title,
 
 
 def plot_ch4_success_rate(all_results, methods, scenarios, out_dir):
+    """绘制第四章动态调度成功率对比图。"""
+
     _ch4_bar(all_results, methods, scenarios, 'success_rate',
              '调度成功率', '动态调度成功率对比',
              'ch4_success_rate.png', out_dir, ylim=(0, 1.05))
 
 
 def plot_ch4_e2e(all_results, methods, scenarios, out_dir):
+    """绘制第四章平均端到端时延对比图。"""
+
     _ch4_bar(all_results, methods, scenarios, 'e2e_delay_us',
              '端到端时延 (μs)', '平均E2E时延对比', 'ch4_e2e_delay.png', out_dir)
 
 
 def plot_ch4_jitter(all_results, methods, scenarios, out_dir):
+    """绘制第四章端到端时延抖动对比图。"""
+
     _ch4_bar(all_results, methods, scenarios, 'jitter_us',
              '时延抖动 (μs)', 'E2E时延抖动对比（越低越好）',
              'ch4_jitter.png', out_dir)
 
 
 def plot_ch4_bw_util(all_results, methods, scenarios, out_dir):
+    """绘制第四章在线场景带宽利用率对比图。"""
+
     _ch4_bar(all_results, methods, scenarios, 'bw_util',
              '带宽利用率', '带宽利用率对比',
              'ch4_bw_util.png', out_dir, ylim=(0, 1.05))
 
 
 def plot_ch4_deadline_viol(all_results, methods, scenarios, out_dir):
+    """绘制第四章 deadline 违反率对比图。"""
+
     _ch4_bar(all_results, methods, scenarios, 'deadline_viol',
              '截止时间违反率', '截止时间违反率对比（越低越好）',
              'ch4_deadline_viol.png', out_dir, ylim=(0, 1.0))
 
 
 def plot_ch4_recovery(all_results, methods, out_dir):
+    """绘制第四章链路故障场景恢复时间对比图。"""
+
     fig, ax = plt.subplots(figsize=(7, 5))
     names  = [_style(m)['label'] for m in methods]
     vals   = [np.mean([r['recovery_us'] for r in all_results['failure'][m]])
@@ -227,6 +261,8 @@ def plot_ch4_recovery(all_results, methods, out_dir):
 
 
 def plot_ch4_inference(all_results, methods, out_dir):
+    """绘制第四章在线推理时间对比图。"""
+
     fig, ax = plt.subplots(figsize=(7, 5))
     names = [_style(m)['label'] for m in methods]
     vals  = []
@@ -251,7 +287,7 @@ def plot_ch4_inference(all_results, methods, out_dir):
 
 
 def plot_training_curve(training_curves: dict, out_dir: str):
-    """绘制各算法训练奖励曲线（Chapter 4 RL方法）"""
+    """绘制各算法训练奖励曲线（第四章强化学习方法）。"""
     fig, ax = plt.subplots(figsize=(9, 5))
     plotted = False
     for m, history in training_curves.items():

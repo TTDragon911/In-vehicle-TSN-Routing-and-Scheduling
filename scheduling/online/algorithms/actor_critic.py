@@ -55,6 +55,8 @@ class LightweightEncoder(nn.Module):
         self.fusion = nn.Sequential(nn.Linear(fuse_dim, embed_dim), nn.ReLU())
 
     def forward(self, s_res, s_topo, s_dep):
+        """编码三类状态特征并输出统一状态嵌入。"""
+
         x_res  = self.cnn(s_res.unsqueeze(1))    # (B, 32, 16)
         x_res  = x_res.view(x_res.size(0), -1)   # (B, 512)
         x_topo = self.topo_fc(s_topo)
@@ -74,13 +76,19 @@ class Actor(nn.Module):
         )
 
     def forward(self, h):
+        """根据状态嵌入输出未归一化动作 logits。"""
+
         return self.net(h)
 
     def masked_action(self, h, mask_flat):
+        """在非法动作上叠加负无穷掩码后计算动作概率。"""
+
         logits = self.net(h) + mask_flat  # mask_flat: 0=合法, NEG_INF=非法
         return F.softmax(logits, dim=-1)
 
     def select_action(self, h, mask_flat, greedy=False):
+        """按掩码后的策略分布采样或贪心选择动作。"""
+
         probs  = self.masked_action(h, mask_flat)
         if greedy:
             action = probs.argmax(dim=-1)
@@ -103,6 +111,8 @@ class Critic(nn.Module):
         )
 
     def forward(self, h):
+        """输出状态价值估计 V(s)。"""
+
         return self.net(h).squeeze(-1)
 
 
@@ -118,12 +128,16 @@ class DAMPPOModel(nn.Module):
         self.critic  = Critic(embed_dim)
 
     def get_action(self, s_res, s_topo, s_dep, mask_flat, greedy=False):
+        """完成状态编码、动作选择和价值估计，用于训练采样与在线推理。"""
+
         h = self.encoder(s_res, s_topo, s_dep)
         action, log_prob, probs = self.actor.select_action(h, mask_flat, greedy)
         value = self.critic(h)
         return action, log_prob, value, probs
 
     def evaluate(self, s_res, s_topo, s_dep, actions, mask_flat):
+        """计算给定动作的 log-prob、熵和价值，用于 PPO 损失。"""
+
         h       = self.encoder(s_res, s_topo, s_dep)
         logits  = self.actor.net(h) + mask_flat
         probs   = F.softmax(logits, dim=-1)

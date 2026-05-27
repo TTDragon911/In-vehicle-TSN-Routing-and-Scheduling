@@ -4,7 +4,7 @@ SlotMatrix：链路时隙占用管理
 在线调度的核心数据结构，追踪每条链路在每个时刻的占用情况。
 支持分配、释放、冲突检测，以及用于故障恢复的流级释放。
 
-所有时间单位：微秒（μs），与在线调度（Chapter 4）一致。
+所有时间单位：微秒（μs），与第四章在线调度一致。
 """
 
 import sys, os
@@ -34,6 +34,13 @@ class SlotMatrix:
         self._flow_records: Dict[int, List[Tuple]] = {}
 
     def _key(self, edge: Tuple[int, int]) -> Tuple:
+        """
+        归一化链路键。
+
+        在线 SlotMatrix 将双向物理链路视为同一资源，故障释放和冲突检测均以
+        排序后的无向键进行索引。
+        """
+
         return tuple(sorted(edge))
 
     def is_conflict(self, edge: Tuple, start_us: float, end_us: float) -> bool:
@@ -94,6 +101,8 @@ class SlotMatrix:
         return m
 
     def stats(self) -> dict:
+        """返回当前占用链路、占用窗口和已跟踪流数量的摘要。"""
+
         return {
             'n_links_occupied': len(self.occupancy),
             'n_slots_total': sum(len(v) for v in self.occupancy.values()),
@@ -110,7 +119,8 @@ def build_initial_slot_matrix(flows: List[dict], G) -> Tuple['SlotMatrix', dict]
     根据已知路径为静态流构建初始SlotMatrix。
 
     对每条流，从delta=0开始试分配，找到第一个无冲突的发送时间。
-    模拟Chapter 3 IPSO离线调度后的网络初始状态，作为Chapter 4在线调度的起点。
+    当未加载第三章导出的GCL初始状态时，本函数作为降级构造方式，
+    用确定性的最早可行插入结果近似静态流的已有时隙占用。
 
     Returns:
         slot_matrix: 含初始静态流时隙分配的SlotMatrix
@@ -127,8 +137,8 @@ def build_initial_slot_matrix(flows: List[dict], G) -> Tuple['SlotMatrix', dict]
         if len(path) < 2:
             continue
 
-        # Try PHI_FIXED candidate offsets within one period to match the
-        # Chapter 4 action discretization.
+        # 在一个周期内枚举 PHI_FIXED 个候选偏移，使降级构造方式与
+        # 第四章动作离散化口径保持一致。
         max_delta = PHI_FIXED
         allocated = False
 

@@ -34,7 +34,7 @@ class BaseOnlineScheduler(ABC):
 
     @abstractmethod
     def train(self, n_epochs: int = 500, steps_per_epoch: int = 64, **kwargs):
-        """离线预训练（Chapter 4：在动态场景前的预热）"""
+        """离线预训练（第四章：在动态场景前的预热）。"""
 
     @abstractmethod
     def online_inference(

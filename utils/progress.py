@@ -11,6 +11,8 @@ class _SilentProgress:
         return iter(self.iterable)
 
     def set_postfix(self, *args, **kwargs):
+        """兼容 tqdm.set_postfix 调用，在静默模式下不产生输出。"""
+
         return None
 
 
@@ -25,5 +27,7 @@ def get_tqdm():
         return tqdm
     except ImportError:
         def _tqdm(iterable, **kwargs):
+            """返回静默进度条包装器。"""
+
             return _SilentProgress(iterable)
         return _tqdm

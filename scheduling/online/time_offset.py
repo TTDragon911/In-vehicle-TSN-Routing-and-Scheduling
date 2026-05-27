@@ -1,15 +1,16 @@
-"""Helpers for Chapter 4 action-time discretization."""
+"""第四章动作时间离散化辅助函数。"""
 
 from config import PHI_FIXED
 
 
 def offset_index_to_us(flow_i: dict, offset_idx: int,
                        phi: int = PHI_FIXED) -> float:
-    """Map an action offset index to an actual release offset in microseconds.
+    """
+    将动作中的偏移索引映射为实际发送偏移量（μs）。
 
-    Chapter 4 defines PHI_FIXED as the number of candidate offsets within a
-    flow period, not as a raw microsecond bound. For example, a 10 ms flow with
-    PHI_FIXED=100 has candidate offsets 0, 100, ..., 9900 us.
+    第四章中 PHI_FIXED 表示单条流周期内的候选偏移数量，而不是固定的
+    微秒上界。例如周期为10 ms且 PHI_FIXED=100 时，候选偏移为
+    0、100、...、9900 μs。
     """
     period_us = float(flow_i.get("period_us") or flow_i.get("deadline_us") or 20000.0)
     phi = max(int(phi), 1)
@@ -18,6 +19,6 @@ def offset_index_to_us(flow_i: dict, offset_idx: int,
 
 
 def action_to_path_offset(action_idx: int, phi: int = PHI_FIXED) -> tuple:
-    """Decode a flat action into (path_index, offset_index)."""
+    """将扁平动作编号解码为（路径索引，偏移索引）。"""
     phi = max(int(phi), 1)
     return int(action_idx // phi), int(action_idx % phi)
