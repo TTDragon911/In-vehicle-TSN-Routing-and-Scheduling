@@ -50,7 +50,6 @@ omnet_exports/
 exports/
 
 # Local thesis/profile runtime overrides
-/thesis_profile.py
 ISSUES.md
 reproduction_guide.md
 summary_issue.md
@@ -81,9 +80,3 @@ simulations/results/
 .DS_Store
 Thumbs.db
 desktop.ini
-
-#tests
-
-/tests/test_ch3_racfp_runtime.py
-/tests/test_ch4_time_offset.py
-/tests
